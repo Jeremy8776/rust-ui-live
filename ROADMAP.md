@@ -13,7 +13,7 @@ Updated 3 December 2026. The initial plan now has a working development implemen
 - [x] Ordinary editor saves without a connected tool.
 - [x] Native direct-API smoke checks and fresh-process restoration.
 - [x] Thirty-save app-observation measurements in each framework, with the measurement boundary disclosed.
-- [x] Windows source-save build/restart runner; invalid source keeps the previous app.
+- [x] Native Rust source-save build/restart runner; invalid source keeps the previous app. Per-platform validation is recorded separately.
 - [x] Sample input restoration after source rebuilds, with pending previews protected.
 - [x] Portable Windows development packaging script.
 
@@ -30,7 +30,8 @@ See [validation](docs/validation/2026-12-03-v01.md), [integration](docs/INTEGRAT
 
 ## Next qualification work
 
-- [ ] Trial one reconciled ArtCraft source lane, under its own contribution rules.
+- [x] Trial the real launcher UI separately on P0-1 and P0-2, with an in-memory backend.
+- [ ] Trial the merged launcher combination after its source conflicts are resolved.
 - [ ] Physical-frame/screenshot evidence and independent focus qualification.
 - [ ] macOS, Linux and browser/Wasm validation.
 - [ ] Evaluate existing code hot-patching backends if build/restart is insufficient.

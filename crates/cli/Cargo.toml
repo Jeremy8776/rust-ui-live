@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 rust-ui-live-core = { path = "../core" }
 serde_json.workspace = true
+ctrlc = "=3.5.2"
 
 [lints]
 workspace = true

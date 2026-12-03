@@ -4,17 +4,20 @@
 
 Live UI development for Rust. Change supported presentation values in your normal editor while the actual application stays open, or use the direct CLI for temporary previews, undo and explicit save.
 
-**Working development version:** native egui and Iced examples, a framework-independent core, local editing controls and a Windows source-save rebuild runner. No computer use is required. See [validation](docs/validation/2026-12-03-v01.md) for evidence and limits.
+**Working development version:** native egui and Iced examples, a framework-independent core, local editing controls and a native Rust source-save runner. No Python, PowerShell or computer use is required for the development workflow. See [validation](docs/validation/2026-12-03-v01.md) and the [portable runner and launcher trial](docs/validation/2026-12-03-portable-runner.md) for evidence and limits.
 
 ## Start
 
-Requires Rust 1.95 or later for a source checkout. On Windows, this starts a native preview and watches Rust source saves:
+Requires Rust 1.95 or later and the native dependencies for your GUI toolkit. From this checkout, build the CLI once, then run it directly:
 
-```powershell
-.\scripts\watch-source.ps1
+```sh
+cargo build -p rust-ui-live --locked -j 8
+./target/debug/rust-ui-live dev --sample egui
 ```
 
-It builds targeted packages with eight jobs, copies the running executable away from Cargo's output, and keeps the old preview on build failure. Saved sample input is restored after successful rebuilds. Unsaved presentation previews must be saved or reverted before the runner replaces the process.
+Use `--sample iced` for Iced. The runner uses direct Rust process and filesystem APIs, builds one targeted package with eight jobs, copies the running executable away from Cargo's output, and keeps the old preview on build failure. Saved sample input is restored after successful rebuilds. Unsaved presentation previews must be saved or reverted before replacement. Stop with Ctrl+C or a `stop` file in the printed run directory. A dirty preview remains open on stop.
+
+Run the compiled CLI directly: wrapping `dev` in `cargo run` would leave another Cargo process active while it needs to build. For another integrated host, see `rust-ui-live dev --help` and [integration](docs/INTEGRATION.md).
 
 For a simple presentation-only session:
 
@@ -55,31 +58,31 @@ All modifying commands require `--revision`. Rejected commands exit 1 with JSON 
 
 ## Rust source versus presentation files
 
-Presentation values reload in the same process. `.rs` changes still compile: the Windows source runner performs build/restart with failure recovery, rather than pretending that Rust code can be interpreted without a compiler. Arbitrary host apps must supply their own state-restoration policy; the examples restore only sample input.
+Presentation values reload in the same process. `.rs` changes still compile: the Rust runner performs build/restart with failure recovery. Arbitrary host apps must supply their own state-restoration policy; the examples restore only sample input.
 
 This is an integration library, not an automatic attachment tool for arbitrary installed binaries. [Add it to an application](docs/INTEGRATION.md).
 
 ## Build and check
 
-Use one Cargo process at a time on the originating Windows machine:
+Use one Cargo process at a time. The runner check is a Rust executable and needs no graphical session:
 
-```powershell
+```sh
 cargo test -p rust-ui-live-core --locked -j 8
+cargo test -p rust-ui-live --locked -j 8
 cargo test -p rust-ui-live-demo --locked -j 8
 cargo test -p rust-ui-live-iced --locked -j 8
 cargo build -p rust-ui-live --locked -j 8
 cargo build -p rust-ui-live-demo --locked -j 8
 cargo build -p rust-ui-live-iced --locked -j 8
-python scripts/smoke.py --framework egui
-python scripts/smoke.py --framework iced
-.\scripts\package.ps1
+cargo build -p rust-ui-live --example dev_smoke --locked -j 8
+./target/debug/examples/dev_smoke
 ```
 
-The last command creates an unsigned portable Windows development ZIP under `.local/dist`, with both previews and the CLI. It needs no Rust installation to run. It is not a signed installer or a crates.io release.
+The older Python GUI smoke driver and PowerShell watcher remain historical test/prototype helpers. The optional `scripts/package.ps1` creates an unsigned Windows development ZIP under `.local/dist`; it is not the cross-platform workflow or a signed release.
 
 ## Status and limits
 
-Windows x64 has been exercised. Other platforms are unqualified. Direct observations identify egui layout passes or Iced view construction, not physical display latency or pixel-level screenshot verification. Saving detects observed external edits, but is not a transaction with arbitrary non-cooperating editors during the final filesystem rename. Keep session manifests private; they contain local access tokens.
+The runner targets Windows, macOS and Linux; qualification is recorded per platform in the validation notes. Native GUI smoke checks have run on Windows. Other GUI/platform combinations remain unqualified. Direct observations identify egui layout passes or Iced view construction, not physical display latency or pixel-level screenshot verification. Saving detects observed external edits, but is not a transaction with arbitrary non-cooperating editors during the final filesystem rename. Keep session manifests private; they contain local access tokens.
 
 ArtCraft adoption, a hot-patching backend and further adapters remain separate work. Nothing in an installed Craft application is modified by these examples.
 

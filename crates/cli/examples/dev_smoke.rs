@@ -1,0 +1,247 @@
+//! CPU-only end-to-end runner check. Build with Cargo, then run this executable directly.
+use rust_ui_live_core::{Operation, Response, call};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const HOST: &str = r#"
+use rust_ui_live_core::{Document, Schema, Property, PropertyKind, LiveFile, EditSession, Runtime};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+const LABEL: &str = "first";
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = PathBuf::from(std::env::args().nth(1).ok_or("directory missing")?);
+    let schema = Schema { schema_version: 1, properties: vec![Property { id: "value".into(), description: "fixture".into(), kind: PropertyKind::Number { min: 0.0, max: 10.0, unit: "".into() } }] };
+    let baseline = Document { schema_version: 1, values: BTreeMap::from([("value".into(), json!(1))]) };
+    let state: Value = std::fs::read(dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({"name":"default", "counter":0}));
+    let file = LiveFile::new(dir.join("live.json"), schema, baseline).map_err(std::io::Error::other)?;
+    let runtime = Runtime::start(EditSession::new(file), true, Some(dir.join("session.json")), || {}).map_err(std::io::Error::other)?;
+    while !runtime.close_requested() {
+        let snapshot = runtime.snapshot();
+        runtime.record_observation(json!({"label":LABEL, "pid":std::process::id(), "ui_revision":snapshot.revision, "state":state}));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::write(dir.join("state.json"), serde_json::to_vec(&state)?)?;
+    Ok(())
+}
+"#;
+
+fn request(
+    session: &Path,
+    op: Operation,
+    rev: Option<u64>,
+    changes: BTreeMap<String, Value>,
+) -> Response {
+    call(session, op, rev, changes).expect("fixture RPC")
+}
+
+fn wait(session: &Path, predicate: impl Fn(&Response) -> bool) -> Response {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if let Ok(response) = call(session, Operation::Inspect, None, BTreeMap::new())
+            && predicate(&response)
+        {
+            return response;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    panic!("fixture observation timed out");
+}
+
+fn log_wait(path: &Path, needle: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if fs::read_to_string(path).is_ok_and(|s| s.contains(needle)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("runner did not report {needle}");
+}
+
+fn exit(child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().expect("wait runner") {
+            assert!(status.success());
+            return;
+        }
+        assert!(Instant::now() < deadline, "runner did not stop");
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let cli = std::env::current_exe()?
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("example location")?
+        .join(format!("rust-ui-live{}", std::env::consts::EXE_SUFFIX));
+    let root = project.join(".local").join(format!(
+        "rust-dev-smoke-{}",
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let source = root.join("src/main.rs");
+    let run = root.join("run");
+    fs::create_dir_all(root.join("src"))?;
+    fs::create_dir_all(&run)?;
+    let core = "\"../../crates/core\"";
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "[package]\nname=\"live-runner-fixture\"\nversion=\"0.0.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\nrust-ui-live-core={{path={core}}}\nserde_json=\"=1.0.154\"\n"
+        ),
+    )?;
+    fs::write(&source, HOST)?;
+    fs::write(
+        run.join("live.json"),
+        serde_json::to_vec(&json!({"schema_version":1,"values":{"value":1}}))?,
+    )?;
+    fs::write(
+        run.join("state.json"),
+        serde_json::to_vec(&json!({"name":"Preserve this", "counter":700}))?,
+    )?;
+    let target = project.join("target");
+    let log = fs::File::create(root.join("initial-build.log"))?;
+    assert!(
+        Command::new("cargo")
+            .args(["build", "--offline", "-j", "8", "--manifest-path"])
+            .arg(root.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target)
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log))
+            .status()?
+            .success()
+    );
+    let log_path = root.join("runner.log");
+    let log = fs::File::create(&log_path)?;
+    let mut runner = Command::new(cli)
+        .args(["dev", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .args(["--package", "live-runner-fixture", "--run-dir"])
+        .arg(&run)
+        .args(["--", "{run}", "{session}"])
+        .env("CARGO_TARGET_DIR", target)
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log))
+        .spawn()?;
+    let session = run.join("session.json");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let first = wait(&session, |r| {
+            r.observation
+                .as_ref()
+                .is_some_and(|o| o["label"] == "first")
+        });
+        let pid = first.observation.as_ref().unwrap()["pid"].clone();
+        let preview = request(
+            &session,
+            Operation::Preview,
+            Some(first.state.revision),
+            BTreeMap::from([("value".into(), json!(2))]),
+        );
+        assert!(preview.ok);
+        fs::write(&source, HOST.replace("\"first\"", "\"second\"")).unwrap();
+        log_wait(&log_path, "Save or revert");
+        assert_eq!(
+            request(&session, Operation::Inspect, None, BTreeMap::new())
+                .observation
+                .unwrap()["pid"],
+            pid
+        );
+        let current = request(&session, Operation::Inspect, None, BTreeMap::new());
+        assert!(
+            request(
+                &session,
+                Operation::Revert,
+                Some(current.state.revision),
+                BTreeMap::new()
+            )
+            .ok
+        );
+        let second = wait(&session, |r| {
+            r.observation
+                .as_ref()
+                .is_some_and(|o| o["label"] == "second" && o["pid"] != pid)
+        });
+        let second_pid = second.observation.as_ref().unwrap()["pid"].clone();
+        assert_eq!(
+            second.observation.as_ref().unwrap()["state"]["counter"],
+            700
+        );
+        fs::write(&source, "this does not compile as Rust").unwrap();
+        log_wait(&log_path, "Build failed; previous preview kept");
+        assert_eq!(
+            request(&session, Operation::Inspect, None, BTreeMap::new())
+                .observation
+                .unwrap()["pid"],
+            second_pid
+        );
+        fs::write(&source, HOST.replace("\"first\"", "\"third\"")).unwrap();
+        let third = wait(&session, |r| {
+            r.observation
+                .as_ref()
+                .is_some_and(|o| o["label"] == "third" && o["pid"] != second_pid)
+        });
+        let third_pid = third.observation.as_ref().unwrap()["pid"].clone();
+        assert_eq!(
+            third.observation.as_ref().unwrap()["state"]["name"],
+            "Preserve this"
+        );
+        fs::write(
+            run.join("live.json"),
+            r#"{"schema_version":1,"values":{"value":3}}"#,
+        )
+        .unwrap();
+        let manual = wait(&session, |r| r.state.document.values["value"] == 3);
+        assert_eq!(manual.observation.as_ref().unwrap()["pid"], third_pid);
+        fs::write(run.join("stop"), "stop").unwrap();
+        exit(&mut runner);
+        assert!(!session.exists() && !run.join("runner.lock").exists());
+    }));
+    if result.is_err() {
+        // Ask only this owned session to revert and close during failed-test cleanup.
+        if let Ok(r) = call(&session, Operation::Inspect, None, BTreeMap::new())
+            && let Ok(r) = call(
+                &session,
+                Operation::Revert,
+                Some(r.state.revision),
+                BTreeMap::new(),
+            )
+        {
+            let _ = call(
+                &session,
+                Operation::Close,
+                Some(r.state.revision),
+                BTreeMap::new(),
+            );
+        }
+        let _ = fs::write(run.join("stop"), "stop");
+        thread::sleep(Duration::from_secs(1));
+        if runner.try_wait()?.is_none() {
+            runner.kill()?;
+            runner.wait()?;
+        }
+        return Err(format!("Runner smoke failed; see {}", log_path.display()).into());
+    }
+    let result = json!({"checks":["build and launch", "dirty preview defers replacement", "revert permits restart", "state restored by host", "invalid source retains responsive old process", "valid source recovers", "manual data saves retain PID", "normal stop closes own app and removes manifest/lock"], "platform": std::env::consts::OS, "host":"CPU-only stand-in", "runner":"Rust CLI, direct Cargo/process calls"});
+    fs::write(
+        root.join("result.json"),
+        serde_json::to_vec_pretty(&result)?,
+    )?;
+    println!(
+        "{}\nResults: {}",
+        serde_json::to_string_pretty(&result)?,
+        root.display()
+    );
+    Ok(())
+}
