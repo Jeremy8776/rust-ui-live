@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "values": {
+    "window_width": 1280,
+    "window_height": 820,
+    "text_scale": 100,
+    "theme": "dark",
+    "view": "grid",
+    "compact_density": false
+  }
+}

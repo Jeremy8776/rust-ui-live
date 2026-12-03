@@ -27,9 +27,21 @@ Gate the watcher and editing endpoint behind the host's development feature or l
 
 ## Rust source saves
 
-`scripts/watch-source.ps1` is the Windows reference runner for these examples. It watches source/manifests, compiles targeted packages, copies executables into a separate run directory and swaps processes only after a successful build. It preserves the examples' sample input using their status/restore options. It waits while a presentation preview is dirty.
+`rust-ui-live dev` is the native Rust runner. It watches source/manifests, compiles one targeted package with `--locked -j 8`, copies executables into a separate run directory and swaps processes only after a successful build. It waits while a presentation preview is dirty. No Python or PowerShell helper is required. The old Windows script is a historical prototype.
+
+For a host that accepts the same options as the examples:
+
+```sh
+rust-ui-live dev --manifest-path /path/to/Cargo.toml --package my-preview --watch /path/to/shared-ui -- --config /path/to/live.json --session "{session}" --status-file "{state}" --restore-state "{state}"
+```
+
+Repeat `--watch` when multiple source roots matter. Directory watches include Rust, TOML, TSV and shader files; explicitly watch other assets, for example `--watch /path/to/defaults.json`. Generated `target`, `.git`, `.local` and `node_modules` directories are skipped. Ordinary live JSON files do not trigger a compile.
+
+Arguments after `--` are passed directly to the host, with native absolute paths substituted for `{session}`, `{state}` and `{run}`. No shell interprets them. Only `{session}` is required. State-file format and restoration belong to the host; these option names are examples, not universal GUI APIs. Use a separate run directory for each development process. A stale lock/session requires checking the previous process, not automatic takeover.
 
 It does not hot-patch Rust instructions. General applications need their own state-restoration policy and lifecycle integration. Do not point the example runner at installed products or claim that restarting an arbitrary host preserves its documents.
+
+The [ArtCraft Launcher trial](../integrations/craft-launcher/README.md) hosts an existing UI crate without changing its source or installation behaviour.
 
 ## Observation
 

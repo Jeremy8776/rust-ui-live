@@ -40,3 +40,34 @@ jobs:
             cargo build -p $package --locked -j 8
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Rust runner smoke check
+        shell: pwsh
+        run: |
+          cargo build -p rust-ui-live --example dev_smoke --locked -j 8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./target/debug/examples/dev_smoke.exe
+  portable-runner:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: |
+          rustup update stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+      - name: Core and CLI tests
+        run: |
+          cargo test -p rust-ui-live-core --locked -j 8
+          cargo test -p rust-ui-live --locked -j 8
+          cargo clippy -p rust-ui-live --all-targets --locked -j 8 -- -D warnings
+      - name: Rust runner smoke check
+        run: |
+          cargo build -p rust-ui-live --locked -j 8
+          cargo build -p rust-ui-live --example dev_smoke --locked -j 8
+          ./target/debug/examples/dev_smoke
