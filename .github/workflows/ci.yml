@@ -19,7 +19,7 @@ jobs:
       - name: Rust toolchain
         shell: pwsh
         run: |
-          rustup update stable --profile minimal --component rustfmt --component clippy
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
       - name: Formatting
         shell: pwsh
@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: |
-          rustup update stable --profile minimal --component rustfmt --component clippy
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
       - name: Core and CLI tests
         run: |
