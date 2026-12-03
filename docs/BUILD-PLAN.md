@@ -4,7 +4,7 @@ The bounded first version is working. Use the [README](../README.md) for current
 
 ## WP0: Reuse and scope decision
 
-Selected existing egui/eframe, Iced, serde/serde_json and OS randomness. Built the missing generic editing/persistence layer. The selected Rust-code update backend is Cargo build/restart with failure recovery. Existing optional hot-patching, broader theme import/export and upstream inspection remain future integration choices. Source assessments are not presented as runtime comparisons.
+Selected existing egui/eframe, Iced, serde/serde_json and OS randomness. Built the missing generic editing/persistence layer. The selected Rust-code update backend is Cargo build/restart with failure recovery. Optional egui Subsecond hot-patching and frame capture were subsequently prototyped; see decision 0002. The managed ordered fallback procedure is now implemented in decision 0004; broader toolkit and patch safety qualification remain open. The design workbench was withdrawn in decision 0003. Source assessments are not presented as runtime comparisons.
 
 ## WP1: Shared presentation loader
 

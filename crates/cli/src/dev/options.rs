@@ -8,16 +8,23 @@ pub struct Options {
     pub run_dir: PathBuf,
     pub args: Vec<String>,
     pub sample: bool,
+    pub hotpatch: bool,
+    pub dx: PathBuf,
+    pub patch_timeout: std::time::Duration,
 }
 
 impl Options {
     pub fn parse(args: Vec<String>) -> Result<Option<Self>, String> {
         if args.iter().any(|a| a == "--help" || a == "-h") {
             println!(
-                "Native Rust source watcher (Cargo build/restart)\n\nrust-ui-live dev --sample egui|iced\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--watch PATH] [--run-dir PATH] -- APP_ARGS\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git and .local.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
+                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--watch PATH] [--run-dir PATH] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement (default 15000). Hot-patching is opt-in, currently qualified only for the Windows egui sample. Unsupported, rejected or failed patches fall back to native rebuilds for the rest of the run. Types/signatures and library edits skip patching. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local and .worktrees.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
             );
             return Ok(None);
         }
+        let mut hotpatch = false;
+        let mut restart_only = false;
+        let mut dx = None;
+        let mut patch_timeout_ms = 15_000;
         let mut manifest = PathBuf::from("Cargo.toml");
         let mut package = None;
         let mut binary = None;
@@ -31,8 +38,23 @@ impl Options {
                 app_args.extend(iter);
                 break;
             }
+            if flag == "--experimental-hotpatch" {
+                hotpatch = true;
+                continue;
+            }
+            if flag == "--restart-only" {
+                restart_only = true;
+                continue;
+            }
             let value = iter.next().ok_or_else(|| format!("{flag} needs a value"))?;
             match flag.as_str() {
+                "--dx" => dx = Some(PathBuf::from(value)),
+                "--patch-timeout-ms" => {
+                    patch_timeout_ms = value.parse::<u64>().map_err(|e| e.to_string())?;
+                    if !(100..=300_000).contains(&patch_timeout_ms) {
+                        return Err("Patch timeout must be 100..300000 ms".into());
+                    }
+                }
                 "--manifest-path" => manifest = PathBuf::from(value),
                 "--package" => package = Some(value),
                 "--bin" => binary = Some(value),
@@ -108,6 +130,22 @@ impl Options {
                     .map_err(|e| format!("Watch path {}: {e}", p.display()))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let local_dx = parent
+            .join(".local/tools/bin")
+            .join(format!("dx{}", std::env::consts::EXE_SUFFIX));
+        let dx = dx.unwrap_or_else(|| {
+            if local_dx.exists() {
+                local_dx
+            } else {
+                PathBuf::from("dx")
+            }
+        });
+        // Relative tool paths are relative to the invoking terminal, not the compiler snapshot.
+        let dx = if dx.components().count() > 1 {
+            dx.canonicalize().unwrap_or(dx)
+        } else {
+            dx
+        };
         Ok(Some(Self {
             manifest,
             package,
@@ -116,6 +154,9 @@ impl Options {
             run_dir,
             args: app_args,
             sample: is_sample,
+            hotpatch: hotpatch && !restart_only,
+            dx,
+            patch_timeout: std::time::Duration::from_millis(patch_timeout_ms),
         }))
     }
 

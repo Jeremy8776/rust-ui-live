@@ -1,6 +1,6 @@
 # Existing tools and reuse assessment
 
-This was the initial source review. The current implementation reuses the GUI frameworks and parsers, adds the shared editing layer, and selects Cargo build/restart as its source-update backend. See [the working validation](validation/2026-12-03-v01.md). Optional theme and hot-patching comparisons remain future work.
+This was the initial source review. The current implementation reuses the GUI frameworks and parsers, adds the shared editing layer, and selects Cargo build/restart as its source-update backend. See [the working validation](validation/2026-12-03-v01.md). The later egui hot-patching experiment is recorded in [decision 0002](decisions/0002-code-hotpatch-and-frame-verification.md). This page is an initial source assessment, not the current support matrix.
 
 Source review: 3 December 2026. Scope: primary project documentation and repositories. None of these tools was installed, compiled, benchmarked or exercised as part of this review. Upstream claims require practical validation against chosen versions and the target app.
 
@@ -57,4 +57,4 @@ Before building the runtime, write a decision record answering:
 
 Apply those questions to the [live editing workflow](LIVE-WORKFLOW.md), now the primary user requirement. A manual visual editor alone does not satisfy that workflow. Existing development tools and inspection tools should be reused before implementing a new development tool interface.
 
-Possible outcomes are an integration layer, focused upstream contributions, a standalone editor over reused components, or stopping because existing software meets the need. No existing engine or code has been copied into this repository.
+The selected direction is an integration layer for live application development, reusing framework-native tooling where suitable. A separate visual editor and draft-promotion workflow are out of scope. No existing engine or code has been copied into this repository.

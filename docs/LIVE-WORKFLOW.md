@@ -1,11 +1,19 @@
-# Live editing workflow
+# Live Rust UI development
 
-Keep the real app running, edit supported presentation values and save. Normal editors and compatible tools use the same path.
+Edit the real application's UI source in its existing location, save, and see the running preview update. Keep the window, input, selection and scroll state where the backend supports it. Compilation errors should leave the last working preview visible and show actionable diagnostics. No separate draft, visual-authoring tool or code promotion step belongs in this loop.
 
-For temporary experiments, inspect the app through the CLI, preview one or more values against its current revision, refine or undo, then explicitly save or revert. There is no dependency on screen automation or a particular authoring client.
+## Three update paths
 
-The native examples expose colours, spacing, font size, sidebar width and visibility, heading text and isolated sample content fixtures. Invalid or incomplete file saves keep the previous valid values. The window and direct status show diagnostics.
+1. **Runtime data reload:** registered colours, spacing, font sizes, text and visibility reload without compilation. This is implemented for the egui and Iced examples. Invalid saves retain the last valid document.
+2. **Code hot-patching:** compile an incremental Rust patch and update function bodies in the running process. The optional egui Subsecond integration is implemented and has earlier Windows measurements. It is experimental: struct/type changes and some stack frames can crash it, and library-crate updates are not qualified. See [decision 0002](decisions/0002-code-hotpatch-and-frame-verification.md).
+3. **Rebuild/restart:** compile the affected package, retain the old process on build failure, then restart after success. The native `dev` runner implements this today. The examples restore sample input; arbitrary hosts must implement their own state restoration. The managed Windows egui adapter now falls through to this path when a patch is ineligible, fails or times out. Missing tools and unsupported hosts also use this path. See [decision 0004](decisions/0004-ordered-live-update-fallbacks.md) for the full ordered recovery procedure.
 
-Presentation edits stay in the same process. Rust-source edits compile and restart through the Windows source runner; failed builds keep the old preview. The sample state restore option preserves example input, not arbitrary application documents.
+The CLI's inspect/preview/undo/save operations remain optional development controls over runtime data. They are not the source-authoring workflow.
 
-[Direct protocol](PROTOCOL.md) | [Integration](INTEGRATION.md) | [Validation](validation/2026-12-03-v01.md)
+## Broad toolkit coverage
+
+Use a common development runner with explicit per-toolkit capabilities and backend choices. Keep the actual application's components and logic. Each adapter must define its update boundary, repaint/view refresh, state restoration and optional frame capture. Use a framework's own live-preview facilities where suitable, rather than imposing a new widget language.
+
+The current examples establish runtime-data reload and rebuild/restart for egui and Iced. Only egui has experimental Rust hot-patching and frame capture. Slint, GPUI, GTK and other toolkits are future qualification work, not implemented support. A framework-independent core alone does not establish universal support.
+
+See [the review](LIVE-DEVELOPMENT-REVIEW.md), [roadmap](../ROADMAP.md), [integration](INTEGRATION.md) and [protocol](PROTOCOL.md).

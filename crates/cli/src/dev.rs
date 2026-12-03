@@ -1,8 +1,13 @@
-//! Portable development orchestration. All children run directly, without a shell.
+//! Ordered updates: host data reload, acknowledged code patch, rebuild/restart, recovery.
+mod events;
+mod hotpatch;
 mod options;
+mod owned;
+mod policy;
 mod process;
 mod watch;
 
+use hotpatch::HotSession;
 use options::Options;
 use process::Preview;
 use std::{
@@ -28,27 +33,185 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     result
 }
 
-fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
-    // Snapshot before building: saves during a build must trigger another build.
-    let mut previous = watch::snapshot(&preview.options.watch)?;
-    if !preview.build()? {
-        return Err("Initial build failed; see build.log in the run directory".into());
+fn event(preview: &Preview, step: &str, outcome: &str, reason: &str) -> Result<(), String> {
+    events::record(&preview.options.run_dir, step, outcome, reason)
+}
+
+fn disable_patch(
+    preview: &Preview,
+    hot: &mut Option<HotSession>,
+    reason: &str,
+) -> Result<(), String> {
+    event(preview, "hotpatch", "fallback", reason)?;
+    if let Some(mut session) = hot.take() {
+        session.detach()?;
     }
-    preview.replace()?;
-    let mut pending = false;
-    while !stop.load(Ordering::Relaxed) && !preview.options.run_dir.join("stop").exists() {
+    Ok(())
+}
+
+fn build(preview: &mut Preview) -> Result<bool, String> {
+    event(
+        preview,
+        "build",
+        "trying",
+        "Building the affected package with one Cargo process and eight jobs",
+    )?;
+    match preview.build() {
+        Ok(true) => Ok(true),
+        result => {
+            let reason = result.err().unwrap_or_else(|| "Build failed; previous preview kept. See build.log; fix the source and save again".into());
+            event(preview, "build", "failed", &reason)?;
+            if !preview.running()? {
+                recover(preview)?;
+            }
+            Ok(false)
+        }
+    }
+}
+
+fn recover(preview: &mut Preview) -> Result<(), String> {
+    match preview.recover() {
+        Ok(true) => Ok(()),
+        result => event(
+            preview,
+            "recovery",
+            "waiting",
+            &result.err().unwrap_or_else(|| {
+                "No verified executable available; waiting for a corrected save".into()
+            }),
+        ),
+    }
+}
+
+fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
+    let mut previous = watch::snapshot(&preview.options.watch)?;
+    let mut sources = policy::read(previous.keys().cloned())?;
+    event(
+        preview,
+        "data",
+        "available",
+        "Registered presentation files reload through the host without compiling Rust",
+    )?;
+    let mut hot = None;
+    if preview.options.hotpatch {
+        event(
+            preview,
+            "hotpatch",
+            "trying",
+            "Starting the opt-in managed adapter; only eligible source changes reach its compiler snapshot",
+        )?;
+        match HotSession::launch(&preview.options, &sources) {
+            Ok(mut session) => {
+                let ready = session.ready(&preview.options, stop);
+                if let Some(app) = session.app {
+                    preview.attach(app)?;
+                }
+                hot = Some(session);
+                match ready {
+                    Ok(()) => event(
+                        preview,
+                        "hotpatch",
+                        "ready",
+                        "Verified a captured frame from the owned app",
+                    )?,
+                    Err(error) => disable_patch(preview, &mut hot, &error)?,
+                }
+            }
+            Err(error) => event(preview, "hotpatch", "unsupported", &error)?,
+        }
+    } else {
+        event(
+            preview,
+            "hotpatch",
+            "skipped",
+            "Experimental code patching is disabled; using rebuild/restart",
+        )?;
+    }
+    if stop.load(Ordering::Relaxed) || preview.options.run_dir.join("stop").exists() {
+        return Ok(());
+    }
+    let mut pending = if hot.is_none() {
+        build(preview)?
+    } else {
+        false
+    };
+    let mut recovered_crash = false;
+    loop {
+        if stop.load(Ordering::Relaxed) || preview.options.run_dir.join("stop").exists() {
+            break;
+        }
+        if pending {
+            match preview.replace() {
+                Ok(applied) => {
+                    pending = !applied;
+                }
+                Err(error) => {
+                    pending = false;
+                    event(preview, "restart", "failed", &error)?;
+                    recover(preview)?;
+                    recovered_crash = true;
+                }
+            }
+        }
         thread::sleep(Duration::from_millis(300));
-        preview.check_child()?;
+        if preview.has_app() && !preview.running()? {
+            disable_patch(
+                preview,
+                &mut hot,
+                "The app exited; patching is disabled for this run",
+            )?;
+            if recovered_crash {
+                event(
+                    preview,
+                    "recovery",
+                    "waiting",
+                    "Recovery app also exited; no automatic restart loop. Fix source and save again",
+                )?;
+            } else {
+                recovered_crash = true;
+                pending = build(preview)?;
+            }
+        }
         let current = watch::snapshot(&preview.options.watch)?;
         if current != previous {
-            // Wait for an ordinary editor's burst of writes to settle.
             thread::sleep(Duration::from_millis(300));
             previous = watch::snapshot(&preview.options.watch)?;
-            pending = preview.build()?;
+            let next = policy::read(previous.keys().cloned())?;
+            if policy::changes(&sources, &next).is_empty() {
+                continue;
+            }
+            recovered_crash = false;
+            let patched = if let Some(session) = &mut hot {
+                match session.update(&preview.options, &sources, &next, stop) {
+                    Ok(()) => {
+                        event(
+                            preview,
+                            "hotpatch",
+                            "applied",
+                            "A newer code-patch frame was captured in the same process",
+                        )?;
+                        true
+                    }
+                    Err(error) => {
+                        disable_patch(preview, &mut hot, &error)?;
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            sources = next;
+            if !patched
+                && !stop.load(Ordering::Relaxed)
+                && !preview.options.run_dir.join("stop").exists()
+            {
+                pending = build(preview)?;
+            }
         }
-        if pending && preview.replace()? {
-            pending = false;
-        }
+    }
+    // Stop compiler ownership before Preview::shutdown handles dirty/clean app closure.
+    if let Some(mut session) = hot {
+        session.detach()?;
     }
     Ok(())
 }

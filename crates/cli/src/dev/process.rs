@@ -1,20 +1,27 @@
-use super::options::Options;
+use super::{
+    events,
+    options::Options,
+    owned::{App, Identity},
+};
 use rust_ui_live_core::{Operation, SessionInfo, call};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    fs::{self, OpenOptions},
+    io::Write,
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "build.rs"]
+mod build;
+
 pub struct Preview {
     pub options: Options,
     lock: Vec<u8>,
-    child: Option<Child>,
-    executable: Option<PathBuf>,
+    app: Option<App>,
+    good: Option<PathBuf>,
     built: Option<PathBuf>,
     deferred: bool,
 }
@@ -36,92 +43,74 @@ impl Preview {
         let result = Self {
             options,
             lock,
-            child: None,
-            executable: None,
+            app: None,
+            good: None,
             built: None,
             deferred: false,
         };
         if result.options.sample && !result.options.run_dir.join("live.json").exists() {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(result.options.run_dir.join("live.json"))
-                .map_err(|e| e.to_string())?;
-            file.write_all(include_bytes!("../../../sample/defaults.json"))
-                .map_err(|e| e.to_string())?;
+            fs::write(
+                result.options.run_dir.join("live.json"),
+                include_bytes!("../../../sample/defaults.json"),
+            )
+            .map_err(|e| e.to_string())?;
         }
         Ok(result)
     }
 
-    pub fn build(&mut self) -> Result<bool, String> {
-        let path = self.options.run_dir.join("build.log");
-        let log = File::create(&path).map_err(|e| e.to_string())?;
-        println!("Building {} with Cargo (-j 8)...", self.options.package);
-        let status = Command::new("cargo")
-            .current_dir(
-                self.options
-                    .manifest
-                    .parent()
-                    .ok_or("Manifest has no parent")?,
-            )
-            .args([
-                "build",
-                "--locked",
-                "-j",
-                "8",
-                "--message-format=json-render-diagnostics",
-                "--manifest-path",
-            ])
-            .arg(&self.options.manifest)
-            .arg("--package")
-            .arg(&self.options.package)
-            .arg("--bin")
-            .arg(&self.options.binary)
-            .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
-            .stderr(Stdio::from(log))
-            .status()
-            .map_err(|e| format!("Cannot start Cargo: {e}"))?;
-        if !status.success() {
-            self.built = None;
-            println!(
-                "Build failed; previous preview kept. See {}",
-                path.display()
-            );
-            return Ok(false);
-        }
-        let mut executable = None;
-        for line in BufReader::new(File::open(&path).map_err(|e| e.to_string())?).lines() {
-            if let Ok(value) =
-                serde_json::from_str::<serde_json::Value>(&line.map_err(|e| e.to_string())?)
-                && value["reason"] == "compiler-artifact"
-                && value["target"]["name"] == self.options.binary
-                && let Some(path) = value["executable"].as_str()
-            {
-                executable = Some(PathBuf::from(path));
-            }
-        }
-        self.built =
-            Some(executable.ok_or("Cargo succeeded but did not report the requested executable")?);
-        Ok(true)
+    pub fn attach(&mut self, identity: Identity) -> Result<(), String> {
+        self.app = Some(App::Attached(identity));
+        // A patch is in-memory only. Keep the initial verified executable as a bounded recovery fallback.
+        let path =
+            super::owned::executable(identity).ok_or("Cannot identify owned preview executable")?;
+        let saved = self.options.run_dir.join(format!(
+            "verified-bootstrap{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        fs::copy(path, &saved).map_err(|e| e.to_string())?;
+        self.good = Some(saved);
+        Ok(())
     }
 
-    /// Stop only our own child through its authenticated session. Never discard dirty data.
-    fn stop_child(&mut self) -> Result<bool, String> {
-        let Some(child) = self.child.as_mut() else {
-            return Ok(true);
+    pub fn has_app(&self) -> bool {
+        self.app.is_some()
+    }
+
+    pub fn running(&mut self) -> Result<bool, String> {
+        let Some(app) = self.app.as_mut() else {
+            return Ok(false);
         };
-        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+        if app.alive()? {
+            return Ok(true);
+        }
+        let pid = app.pid();
+        self.app = None;
+        let path = self.options.run_dir.join("session.json");
+        if path.exists() {
+            let info: SessionInfo =
+                serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            if info.pid != pid {
+                return Err(
+                    "Dead preview's session was replaced by another owner; refusing takeover"
+                        .into(),
+                );
+            }
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        Ok(false)
+    }
+
+    fn stop_child(&mut self) -> Result<bool, String> {
+        if !self.running()? {
             return Ok(true);
         }
         let path = self.options.run_dir.join("session.json");
-        let info: SessionInfo = serde_json::from_slice(
-            &fs::read(&path).map_err(|e| format!("Waiting for owned session: {e}"))?,
-        )
-        .map_err(|e| e.to_string())?;
-        if info.pid != child.id() {
-            return Err(
-                "Session does not belong to this runner's child; leaving it running".into(),
-            );
+        let info: SessionInfo =
+            serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        if Some(info.pid) != self.app.as_ref().map(App::pid) {
+            return Err("Session does not belong to this runner's app; leaving it running".into());
         }
         let current = call(&path, Operation::Inspect, None, BTreeMap::new())?;
         if !current.ok {
@@ -132,50 +121,54 @@ impl Preview {
                 println!(
                     "Save or revert the presentation preview before restarting. Previous app kept."
                 );
+                events::record(
+                    &self.options.run_dir,
+                    "restart",
+                    "deferred",
+                    "Unsaved presentation preview is protected",
+                )?;
                 self.deferred = true;
             }
             return Ok(false);
         }
-        let closed = call(
+        if !call(
             &path,
             Operation::Close,
             Some(current.state.revision),
             BTreeMap::new(),
-        )?;
-        if !closed.ok {
+        )?
+        .ok
+        {
             return Ok(false);
         }
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            if !self.running()? {
                 return Ok(true);
             }
             thread::sleep(Duration::from_millis(25));
         }
-        Err("Preview did not close in time; leaving its process and executable intact".into())
+        Err("Preview did not close in time; leaving its process intact".into())
     }
 
     pub fn replace(&mut self) -> Result<bool, String> {
-        if let Some(child) = &self.child {
+        // A deferred preview may remain open for minutes. Do not copy an executable every tick.
+        if self.deferred && self.running()? {
             let path = self.options.run_dir.join("session.json");
             let info: SessionInfo =
                 serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
-            if info.pid != child.id() {
-                return Err("Session does not belong to this runner's child".into());
+            if Some(info.pid) != self.app.as_ref().map(App::pid) {
+                return Err("Session changed owner during deferred restart".into());
             }
-            let state = call(&path, Operation::Inspect, None, BTreeMap::new())?;
-            if state.state.dirty {
-                if !self.deferred {
-                    println!(
-                        "Save or revert the presentation preview before restarting. Previous app kept."
-                    );
-                    self.deferred = true;
-                }
+            let response = call(&path, Operation::Inspect, None, BTreeMap::new())?;
+            if !response.ok {
+                return Err("Could not inspect deferred preview".into());
+            }
+            if response.state.dirty {
                 return Ok(false);
             }
         }
-        // Stage the new executable before asking the current app to close.
         let built = self.built.as_ref().ok_or("No successful build")?;
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -186,34 +179,78 @@ impl Preview {
             .run_dir
             .join(format!("preview-{suffix}{}", std::env::consts::EXE_SUFFIX));
         fs::copy(built, &next).map_err(|e| e.to_string())?;
-        match self.stop_child() {
-            Ok(true) => {}
-            Ok(false) => {
-                let _ = fs::remove_file(next);
-                return Ok(false);
-            }
-            Err(error) => {
-                let _ = fs::remove_file(next);
-                return Err(error);
-            }
+        if !self.stop_child()? {
+            fs::remove_file(next).map_err(|e| e.to_string())?;
+            return Ok(false);
         }
-        if let Some(previous) = self.executable.take() {
-            let _ = fs::remove_file(previous);
+        self.deferred = false;
+        match self.launch(&next, false) {
+            Ok(()) => {}
+            Err(error) if self.options.sample && !self.running()? => {
+                events::record(&self.options.run_dir, "restore", "failed", &error)?;
+                self.cold_start(&next)?;
+            }
+            Err(error) => return Err(error),
         }
-        self.child = None;
-        // A normal host drop must remove its manifest. Refuse to take over a leftover.
+        if let Some(old) = self.good.replace(next.clone())
+            && old != next
+        {
+            let _ = fs::remove_file(old);
+        }
+        events::record(
+            &self.options.run_dir,
+            "restart",
+            "applied",
+            "New process acknowledged its session; host controls restoration",
+        )?;
+        Ok(true)
+    }
+
+    fn cold_start(&mut self, executable: &std::path::Path) -> Result<(), String> {
+        let state = self.options.run_dir.join("state.json");
+        if state.exists() {
+            let suffix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos();
+            let backup = self
+                .options
+                .run_dir
+                .join(format!("state-before-cold-{suffix}.json"));
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&backup)
+                .map_err(|e| e.to_string())?;
+            file.write_all(&fs::read(state).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        }
+        events::record(
+            &self.options.run_dir,
+            "cold-start",
+            "trying",
+            "Retrying the sample without optional restoration; previous state is backed up before telemetry can replace it",
+        )?;
+        self.launch(executable, true)
+    }
+
+    fn launch(&mut self, executable: &std::path::Path, cold: bool) -> Result<(), String> {
         if self.options.run_dir.join("session.json").exists() {
-            let _ = fs::remove_file(next);
-            return Err("Old session manifest remains; refusing to start over it".into());
+            return Err("Session remains; refusing takeover".into());
         }
         let log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.options.run_dir.join("app.log"))
             .map_err(|e| e.to_string())?;
-        let mut command = Command::new(&next);
-        // Ctrl+C belongs to the runner. A terminal must not kill a dirty preview
-        // before the runner can ask the app whether it is safe to close.
+        let mut args = self.options.app_args();
+        if cold && let Some(index) = args.iter().position(|a| a == "--restore-state") {
+            args.remove(index);
+            if index < args.len() {
+                args.remove(index);
+            }
+        }
+        let mut command = Command::new(executable);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -222,10 +259,10 @@ impl Preview {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0000_0200); // CREATE_NEW_PROCESS_GROUP
+            command.creation_flags(0x0000_0200);
         }
         let child = command
-            .args(self.options.app_args())
+            .args(args)
             .current_dir(
                 self.options
                     .manifest
@@ -236,36 +273,69 @@ impl Preview {
             .stderr(Stdio::from(log))
             .spawn()
             .map_err(|e| format!("Cannot start preview: {e}"))?;
-        println!(
-            "Preview {} running. Source saves rebuild; presentation files reload. Run directory: {}",
-            child.id(),
-            self.options.run_dir.display()
-        );
-        self.child = Some(child);
-        self.executable = Some(next);
-        self.deferred = false;
-        Ok(true)
+        let pid = child.id();
+        self.app = Some(App::Child(child));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if !self.running()? {
+                return Err("Preview exited during startup; see app.log".into());
+            }
+            let path = self.options.run_dir.join("session.json");
+            if let Ok(bytes) = fs::read(&path)
+                && let Ok(info) = serde_json::from_slice::<SessionInfo>(&bytes)
+            {
+                if info.pid != pid {
+                    return Err("Unexpected session owner during startup".into());
+                }
+                if let Ok(response) = call(&path, Operation::Inspect, None, BTreeMap::new())
+                    && response.ok
+                    && (response.observation.is_some() || response.frame.is_some())
+                {
+                    println!(
+                        "Preview {pid} running. Run directory: {}",
+                        self.options.run_dir.display()
+                    );
+                    return Ok(());
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Err("New app did not acknowledge startup; left running for inspection, not replaced or killed".into())
     }
 
-    pub fn check_child(&mut self) -> Result<(), String> {
-        if let Some(child) = &mut self.child
-            && let Some(status) = child.try_wait().map_err(|e| e.to_string())?
-        {
-            return Err(format!(
-                "Preview exited ({status}); see app.log. Runner stopped."
-            ));
+    pub fn recover(&mut self) -> Result<bool, String> {
+        if self.running()? {
+            return Ok(true);
         }
-        Ok(())
+        let Some(good) = self.good.clone() else {
+            return Ok(false);
+        };
+        events::record(
+            &self.options.run_dir,
+            "last-good",
+            "trying",
+            "Restoring the most recent verified executable on disk; in-memory-only patches are not in this file",
+        )?;
+        match self.launch(&good, false) {
+            Ok(()) => {}
+            Err(error) if self.options.sample && !self.running()? => {
+                events::record(&self.options.run_dir, "last-good-restore", "failed", &error)?;
+                self.cold_start(&good)?;
+            }
+            Err(error) => return Err(error),
+        }
+        events::record(
+            &self.options.run_dir,
+            "last-good",
+            "applied",
+            "Showing the previous verified source version; waiting for a corrected save",
+        )?;
+        Ok(true)
     }
 
     pub fn shutdown(&mut self) {
         match self.stop_child() {
-            Ok(true) => {
-                if let Some(path) = self.executable.take() {
-                    let _ = fs::remove_file(path);
-                }
-                println!("Source watcher stopped.");
-            }
+            Ok(true) => println!("Source watcher stopped."),
             Ok(false) => println!(
                 "Source watcher stopped. Unsaved preview left running; save or revert, then close it."
             ),

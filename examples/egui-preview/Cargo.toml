@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 rust-ui-live-core = { path = "../../crates/core" }
 rust-ui-live-sample = { path = "../../crates/sample" }
-rust-ui-live-egui-widgets = { path = "../egui-widgets" }
 eframe = { version = "=0.36.2", default-features = false, features = ["glow", "default_fonts", "x11"] }
 serde_json.workspace = true
 # Optional code hot-patching, used only under `dx serve --hotpatch`. Keep in the dx 0.7 line.

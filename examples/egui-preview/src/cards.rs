@@ -1,5 +1,5 @@
 //! Cards shown in the sample's scrolling content.
-use egui::Ui;
+use eframe::egui::Ui;
 
 /// One numbered setting in the sample's content list.
 pub fn setting_card(ui: &mut Ui, index: usize) {
@@ -13,7 +13,7 @@ pub fn setting_card(ui: &mut Ui, index: usize) {
 mod tests {
     #[test]
     fn card_draws_inside_a_frame() {
-        let ctx = egui::Context::default();
+        let ctx = eframe::egui::Context::default();
         let mut drawn = false;
         let mut output = ctx.run_ui(Default::default(), |ui| {
             super::setting_card(ui, 3);
