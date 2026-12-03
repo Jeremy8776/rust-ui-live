@@ -18,3 +18,8 @@ unsafe_code = "forbid"
 
 [profile.dev]
 debug = 0
+
+# Hot-patching on Windows: patched functions with stack frames over 4 KiB crash (see decision 0002).
+# opt-level 1 keeps debug UI frames small. Debug assertions, which subsecond needs, stay on.
+[profile.dev.package.rust-ui-live-demo]
+opt-level = 1
