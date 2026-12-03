@@ -2705,8 +2705,27 @@ dependencies = [
  "dioxus-devtools",
  "eframe",
  "rust-ui-live-core",
+ "rust-ui-live-egui-widgets",
  "rust-ui-live-sample",
  "serde_json",
+ "subsecond",
+]
+
+[[package]]
+name = "rust-ui-live-egui-widgets"
+version = "0.1.0-dev"
+dependencies = [
+ "egui",
+]
+
+[[package]]
+name = "rust-ui-live-egui-workbench"
+version = "0.1.0-dev"
+dependencies = [
+ "dioxus-devtools",
+ "eframe",
+ "rust-ui-live-core",
+ "rust-ui-live-egui-widgets",
  "subsecond",
 ]
 
