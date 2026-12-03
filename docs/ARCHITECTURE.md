@@ -52,7 +52,7 @@ Watching must cope with editor temporary files, rename replacement, bursts and d
 
 ## Preview, persistence and ownership
 
-M1 treats the file as the sole source of presentation values. M3 introduces editor preview overrides, which remain temporary until saved. Saving validates again, checks the original file hash/revision and uses atomic replacement appropriate to the OS. A concurrent external edit creates a conflict, not silent data loss. Undo affects editing history, not arbitrary application actions.
+M1 reads live presentation values from the file, using the declared bundled baseline when no valid initial document is available. M3 introduces editor preview overrides, which remain temporary until saved. Saving validates again, checks the original file hash/revision and uses atomic replacement appropriate to the OS. A concurrent external edit creates a conflict, not silent data loss. Undo affects editing history, not arbitrary application actions.
 
 Preview fixtures are registered by the application and use isolated sample state. Switching fixtures must not overwrite real documents or trigger real installation, purchase or network actions. State reset for a selected fixture is deliberate and separate from preserving state during an appearance edit.
 
