@@ -41,3 +41,15 @@ pub fn call2<A, B, R>(f: fn(A, B) -> R, a: A, b: B) -> R {
 pub fn call2<A, B, R>(f: fn(A, B) -> R, a: A, b: B) -> R {
     f(a, b)
 }
+
+/// Call a function pointer read from data (such as the design registry) through the jump
+/// table. A plain call through a stored pointer keeps running the original body after a patch.
+#[cfg(feature = "hotpatch")]
+pub fn call1<A, R>(f: fn(A) -> R, a: A) -> R {
+    subsecond::HotFn::current(f).call((a,))
+}
+
+#[cfg(not(feature = "hotpatch"))]
+pub fn call1<A, R>(f: fn(A) -> R, a: A) -> R {
+    f(a)
+}

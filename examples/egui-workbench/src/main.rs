@@ -130,7 +130,7 @@ impl Workbench {
                     .fill(egui::Color32::WHITE)
                     .inner_margin(16.0),
             )
-            .show(root, draw);
+            .show(root, |ui| hotpatch::call1(draw, ui));
         let patch = self.patches.load(std::sync::atomic::Ordering::Relaxed);
         if let Err(error) = self.shots.after_draw(&ctx, patch) {
             eprintln!("workbench: {error}");
