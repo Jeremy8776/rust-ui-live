@@ -69,6 +69,10 @@ impl HotSession {
         }
         let log = options.run_dir.join("hotpatch.log");
         let file = File::create(&log).map_err(|e| e.to_string())?;
+        let features = options
+            .features
+            .as_ref()
+            .map_or_else(|| "hotpatch".to_owned(), |f| format!("hotpatch,{f}"));
         let child = Command::new(&options.dx)
             .current_dir(&snapshot)
             .args([
@@ -83,7 +87,7 @@ impl HotSession {
                 "--bin",
                 &options.binary,
                 "--features",
-                "hotpatch",
+                &features,
                 "--session-cache-dir",
             ])
             .arg(options.run_dir.join("patch-cache"))

@@ -11,6 +11,8 @@ use std::{
 };
 
 const HOST: &str = r#"
+#[cfg(not(feature = "pilot"))]
+compile_error!("The runner must preserve explicitly selected features");
 use rust_ui_live_core::{Document, Schema, Property, PropertyKind, LiveFile, EditSession, Runtime};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
@@ -99,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         root.join("Cargo.toml"),
         format!(
-            "[package]\nname=\"live-runner-fixture\"\nversion=\"0.0.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\nrust-ui-live-core={{path={core}}}\nserde_json=\"=1.0.154\"\n"
+            "[package]\nname=\"live-runner-fixture\"\nversion=\"0.0.0\"\nedition=\"2024\"\n[workspace]\n[features]\npilot=[]\n[dependencies]\nrust-ui-live-core={{path={core}}}\nserde_json=\"=1.0.154\"\n"
         ),
     )?;
     fs::write(&source, HOST)?;
@@ -115,7 +117,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let log = fs::File::create(root.join("initial-build.log"))?;
     assert!(
         Command::new("cargo")
-            .args(["build", "--offline", "-j", "8", "--manifest-path"])
+            .args([
+                "build",
+                "--offline",
+                "--features",
+                "pilot",
+                "-j",
+                "8",
+                "--manifest-path"
+            ])
             .arg(root.join("Cargo.toml"))
             .arg("--target-dir")
             .arg(&target)
@@ -130,7 +140,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut runner = Command::new(cli)
         .args(["dev", "--experimental-hotpatch", "--manifest-path"])
         .arg(root.join("Cargo.toml"))
-        .args(["--package", "live-runner-fixture", "--run-dir"])
+        .args([
+            "--package",
+            "live-runner-fixture",
+            "--features",
+            "pilot",
+            "--run-dir",
+        ])
         .arg(&run)
         .args(["--", "{run}", "{session}"])
         .env("CARGO_TARGET_DIR", target)
