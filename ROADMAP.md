@@ -21,7 +21,7 @@ See [validation](docs/validation/2026-12-03-v01.md), [integration](docs/INTEGRAT
 
 ## Tracking
 
-- [#1](https://github.com/Jeremy8776/rust-ui-live/issues/1): reuse and bounded scope. The selected code-update backend is Cargo rebuild/restart. Subsecond and native-theme remain optional future evaluations, not dependencies silently rebuilt here.
+- [#1](https://github.com/Jeremy8776/rust-ui-live/issues/1): reuse and bounded scope. The selected code-update backend is Cargo rebuild/restart. Subsecond is now an opt-in egui experiment; native-theme evaluation remains open.
 - [#2](https://github.com/Jeremy8776/rust-ui-live/issues/2): shared loader and editing core.
 - [#3](https://github.com/Jeremy8776/rust-ui-live/issues/3): native egui proof.
 - [#4](https://github.com/Jeremy8776/rust-ui-live/issues/4): Iced proof and shared contract.
@@ -36,8 +36,14 @@ See [validation](docs/validation/2026-12-03-v01.md), [integration](docs/INTEGRAT
 - [ ] macOS, Linux and browser/Wasm validation.
 - [x] Evaluate subsecond hot-patching on the egui sample: prototype and measurements in [decision 0002](docs/decisions/0002-code-hotpatch-and-frame-verification.md).
 - [x] App-captured frames with pixel diffs after each change (egui).
-- [ ] Runner mode driving `dx serve` with rebuild fallback; Windows `__chkstk` crash reported upstream; Iced capture.
-- [ ] Broader theme import/export, additional adapters and an optional visual editor.
+- [x] Managed opt-in Windows egui `dx serve` adapter with compiler snapshot, captured-frame acknowledgement and rebuild fallback.
+- [ ] Resolve the Windows `__chkstk` backend failure and add Iced capture.
+- [x] Ordered native runner with explicit patch/rebuild choices, decision logs, initial-build recovery, bounded startup recovery and last-verified executable fallback.
+- [x] Conservative syntax gate routes declared type/signature changes around patching in the managed sample.
+- [ ] Broader ABI/state compatibility qualification; the syntax gate is not a memory-safety proof.
+- [ ] Qualify live edits inside application UI library crates, including warm-cache compiler replay and dependency changes.
+- [ ] Add a real Iced source hot-reload path and qualify state preservation; connect native framework tooling where appropriate.
+- [ ] Additional adapters with per-platform capability tests; broad Rust GUI coverage is the goal, not a current claim.
 - [ ] Signed packaging and package publication, separately approved.
 
-The library deliberately does not provide a new compiler, renderer, universal widget language, arbitrary source rewriting or remote collaboration service.
+The product is a live development loop over real application source. The design workbench and promote command have been withdrawn; no separate visual editor or draft-to-production workflow is planned. The library does not provide a new compiler, renderer, universal widget language, arbitrary source rewriting or remote collaboration service.

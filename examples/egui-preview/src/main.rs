@@ -1,4 +1,5 @@
 mod capture;
+mod cards;
 mod hotpatch;
 mod settings;
 
@@ -217,7 +218,7 @@ impl Preview {
                         });
                     }
                     for index in 1..=if fixture == "populated" { 40 } else { 0 } {
-                        rust_ui_live_egui_widgets::cards::setting_card(ui, index);
+                        hotpatch::call2(cards::setting_card, ui, index);
                     }
                 });
             if let Some(offset) = self.restore_scroll.take() {

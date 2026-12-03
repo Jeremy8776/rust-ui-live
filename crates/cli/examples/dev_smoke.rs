@@ -21,6 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let baseline = Document { schema_version: 1, values: BTreeMap::from([("value".into(), json!(1))]) };
     let state: Value = std::fs::read(dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({"name":"default", "counter":0}));
     let file = LiveFile::new(dir.join("live.json"), schema, baseline).map_err(std::io::Error::other)?;
+    if LABEL == "bad-start" { return Err("fixture startup failure".into()); }
     let runtime = Runtime::start(EditSession::new(file), true, Some(dir.join("session.json")), || {}).map_err(std::io::Error::other)?;
     while !runtime.close_requested() {
         let snapshot = runtime.snapshot();
@@ -123,10 +124,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .status()?
             .success()
     );
+    fs::write(&source, "invalid initial Rust source")?;
     let log_path = root.join("runner.log");
     let log = fs::File::create(&log_path)?;
     let mut runner = Command::new(cli)
-        .args(["dev", "--manifest-path"])
+        .args(["dev", "--experimental-hotpatch", "--manifest-path"])
         .arg(root.join("Cargo.toml"))
         .args(["--package", "live-runner-fixture", "--run-dir"])
         .arg(&run)
@@ -137,6 +139,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .spawn()?;
     let session = run.join("session.json");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_event(&run, "build", "failed", 1);
+        assert!(event_count(&run, "hotpatch", "unsupported") > 0);
+        assert!(!session.exists());
+        fs::write(&source, HOST).unwrap();
         let first = wait(&session, |r| {
             r.observation
                 .as_ref()
@@ -179,7 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             700
         );
         fs::write(&source, "this does not compile as Rust").unwrap();
-        log_wait(&log_path, "Build failed; previous preview kept");
+        wait_event(&run, "build", "failed", 2);
         assert_eq!(
             request(&session, Operation::Inspect, None, BTreeMap::new())
                 .observation
@@ -193,6 +199,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .is_some_and(|o| o["label"] == "third" && o["pid"] != second_pid)
         });
         let third_pid = third.observation.as_ref().unwrap()["pid"].clone();
+        fs::write(&source, HOST.replace("\"first\"", "\"bad-start\"")).unwrap();
+        wait_event(&run, "last-good", "applied", 1);
+        let recovered = wait(&session, |r| {
+            r.observation
+                .as_ref()
+                .is_some_and(|o| o["label"] == "third" && o["pid"] != third_pid)
+        });
+        let recovered_pid = recovered.observation.as_ref().unwrap()["pid"].clone();
+        let builds = event_count(&run, "build", "trying");
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(
+            event_count(&run, "build", "trying"),
+            builds,
+            "startup failure must not cause an automatic retry loop"
+        );
+        fs::write(&source, HOST.replace("\"first\"", "\"fourth\"")).unwrap();
+        let fourth = wait(&session, |r| {
+            r.observation
+                .as_ref()
+                .is_some_and(|o| o["label"] == "fourth" && o["pid"] != recovered_pid)
+        });
+        let third_pid = fourth.observation.as_ref().unwrap()["pid"].clone();
         assert_eq!(
             third.observation.as_ref().unwrap()["state"]["name"],
             "Preserve this"
@@ -233,7 +261,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Err(format!("Runner smoke failed; see {}", log_path.display()).into());
     }
-    let result = json!({"checks":["build and launch", "dirty preview defers replacement", "revert permits restart", "state restored by host", "invalid source retains responsive old process", "valid source recovers", "manual data saves retain PID", "normal stop closes own app and removes manifest/lock"], "platform": std::env::consts::OS, "host":"CPU-only stand-in", "runner":"Rust CLI, direct Cargo/process calls"});
+    let result = json!({"checks":["unsupported patch adapter falls back", "initial build failure waits for corrected save", "failed startup restores verified executable without a retry loop", "corrected save recovers after failed startup", "build and launch", "dirty preview defers replacement", "revert permits restart", "state restored by host", "invalid source retains responsive old process", "valid source recovers", "manual data saves retain PID", "normal stop closes own app and removes manifest/lock"], "platform": std::env::consts::OS, "host":"CPU-only stand-in", "runner":"Rust CLI, direct Cargo/process calls"});
     fs::write(
         root.join("result.json"),
         serde_json::to_vec_pretty(&result)?,
@@ -244,4 +272,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         root.display()
     );
     Ok(())
+}
+
+fn event_count(run: &Path, step: &str, outcome: &str) -> usize {
+    fs::read_to_string(run.join("updates.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["step"] == step && event["outcome"] == outcome)
+        .count()
+}
+
+fn wait_event(run: &Path, step: &str, outcome: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if event_count(run, step, outcome) >= count {
+            return;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    panic!("runner did not report {step}/{outcome}");
 }

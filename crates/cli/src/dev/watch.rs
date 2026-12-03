@@ -28,7 +28,7 @@ fn visit(path: &Path, explicit: bool, out: &mut Stamp) -> std::io::Result<()> {
         if !explicit
             && matches!(
                 path.file_name().and_then(|s| s.to_str()),
-                Some("target" | ".git" | ".local" | "node_modules")
+                Some("target" | ".git" | ".local" | ".worktrees" | "node_modules")
             )
         {
             return Ok(());
@@ -56,12 +56,14 @@ mod tests {
     fn editor_saves_and_removals_change_stamp_but_runtime_files_do_not() {
         let dir = std::env::temp_dir().join(format!("rust-ui-live-watch-{}", std::process::id()));
         fs::create_dir_all(dir.join(".local")).unwrap();
+        fs::create_dir_all(dir.join(".worktrees/other-branch")).unwrap();
         fs::write(dir.join("ui.rs"), "before").unwrap();
         fs::write(dir.join("live.json"), "before").unwrap();
         let roots = [dir.clone()];
         let before = snapshot(&roots).unwrap();
         fs::write(dir.join("live.json"), "after").unwrap();
         fs::write(dir.join(".local/generated.rs"), "generated").unwrap();
+        fs::write(dir.join(".worktrees/other-branch/ui.rs"), "unrelated").unwrap();
         assert_eq!(snapshot(&roots).unwrap(), before);
         fs::write(dir.join("ui.rs"), "a different source file").unwrap();
         assert_ne!(snapshot(&roots).unwrap(), before);
@@ -71,6 +73,9 @@ mod tests {
         fs::remove_file(dir.join("live.json")).unwrap();
         fs::remove_file(dir.join(".local/generated.rs")).unwrap();
         fs::remove_dir(dir.join(".local")).unwrap();
+        fs::remove_file(dir.join(".worktrees/other-branch/ui.rs")).unwrap();
+        fs::remove_dir(dir.join(".worktrees/other-branch")).unwrap();
+        fs::remove_dir(dir.join(".worktrees")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 }
