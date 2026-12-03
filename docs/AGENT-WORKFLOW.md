@@ -15,6 +15,20 @@ Status: proposed workflow. No bridge, live agent session or timing result exists
 
 The value is the short conversation-to-visible-result loop. A large visual editor and broad framework coverage should not delay that proof.
 
+## Manual edits use the same workflow
+
+Manual editing in a normal code editor is a first-class requirement alongside agent commands. The reload mechanism must respond to the saved content, regardless of who changed it. An agent connection must not be required for a manual file edit to appear.
+
+| Edited content, manually or by an agent | Planned update path |
+| --- | --- |
+| Supported presentation values in an external file | Validate and reload into the running app without a Rust compile |
+| Rust UI code in a `.rs` file | Compile changed code and hot-patch where a compatible backend supports it; otherwise rebuild/restart with an explicit status |
+| Rust types, dependencies or other changes beyond the backend's capabilities | Rebuild as required; do not promise state-preserving hot-patching |
+
+Saving Rust code is not equivalent to editing runtime presentation data. WP0 must evaluate a real manual Rust UI edit, including the target app's separate UI crate, before claiming that code-edit path works. Its compile/update latency is measured separately from the presentation-file target.
+
+The first egui and Iced proofs must alternate manual presentation-file edits and agent edits, and show that each sees the latest values. Later revision checks and save-conflict handling must prevent an agent's stale edit or undo from overwriting intervening manual work. Tool-managed undo is separate from the user's code editor undo history.
+
 ## First proof uses existing agent capabilities
 
 In M1, an existing coding agent can read a documented property registry and edit a small presentation file using its normal file tools. The app validates and reloads the data. Use upstream egui inspection where suitable to obtain a tree, screenshots or input feedback. Those facilities do not themselves expose arbitrary layout property editing. [egui inspection documentation](https://github.com/emilk/egui/blob/main/crates/egui_inspection/README.md)

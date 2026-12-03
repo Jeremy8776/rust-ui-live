@@ -8,6 +8,8 @@ The primary workflow is: ask your existing agent to change the interface, watch 
 
 For example: "Make the sidebar narrower, increase the spacing between these rows and lighten the background." The agent should discover the editable properties, apply a valid batch, inspect the rendered result and report what changed. See the [agent workflow](docs/AGENT-WORKFLOW.md) for the proposed contract and limitations.
 
+Manual edits in your normal code editor are also a first-class requirement. Saving a supported presentation file should trigger the same reload whether you or an agent edited it. Editing a Rust `.rs` file uses a separate compile-and-update path, with existing hot-patching tools evaluated for compatible changes and a clear rebuild fallback. The editing method does not change whether compilation is needed.
+
 Start with egui, prove the same workflow in Iced, then trial it in an existing application. Other frameworks can join through adapters that declare what they support.
 
 ## What changes live?

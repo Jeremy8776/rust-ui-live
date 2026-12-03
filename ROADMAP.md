@@ -23,7 +23,7 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 - [ ] Evaluate native-theme as the shared theme model or an import/export boundary.
 - [ ] Evaluate egui's existing inspection protocol and egui-thematic before writing equivalents.
 - [ ] Assess the complete agent loop: property discovery, update, rendered verification, undo and persistence. Record which parts existing tools cover.
-- [ ] Assess Subsecond and Iced's existing hot-reload path for Rust-code edits.
+- [ ] Assess Subsecond and Iced's existing hot-reload path with a real manual `.rs` UI edit, including separate workspace libraries and the rebuild fallback. Manual and agent source edits use the same compile/update backend.
 - [ ] Record exact versions, licences, platform prerequisites and workspace restrictions.
 - [ ] Decide whether to integrate, contribute upstream, build only the missing workflow, or stop.
 - [ ] Choose the project's code licence before implementation contributions.
@@ -37,6 +37,7 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 - [ ] Implement only the shared data, validation and reload behaviour needed for a small example.
 - [ ] Expose a few appearance and layout properties in a native egui settings screen.
 - [ ] Have an existing agent make an initial change, a relative refinement and an undo through the file-based workflow, and verify the visible result.
+- [ ] Verify manual-only presentation-file edits without an agent connection, then alternate manual and agent edits through the same reload path.
 - [ ] Keep the last valid configuration after invalid or incomplete saves.
 - [ ] Preserve application state, focus where feasible, and stable widget identities.
 - [ ] Record prompt-to-result and edit-to-visible timing separately; verify no Rust compilation or app restart occurs for supported data edits.
@@ -49,6 +50,7 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 
 - [ ] Add an Iced example using the same presentation document and validation rules.
 - [ ] Repeat the agent's initial request, relative refinement, undo and rendered verification session in Iced.
+- [ ] Repeat manual-only saves and alternating manual/agent presentation-file edits in Iced.
 - [ ] Reuse the core without importing egui types into it.
 - [ ] Declare unsupported properties and framework-specific extensions explicitly.
 - [ ] Run shared reload scenarios, rejection/recovery and restoration of valid saved values after a fresh launch against both adapters. Agent-managed preview/save/conflict handling remains M3.
@@ -61,6 +63,7 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 
 - [ ] Expose typed agent controls for discovery, inspection, batched edits and diagnostics, reusing existing protocols where practical.
 - [ ] Reject stale expected revisions; distinguish accepted updates from verified rendered results.
+- [ ] Protect intervening manual edits from stale agent edits and tool-managed undo.
 - [ ] Separate temporary preview, apply, save, revert and undo.
 - [ ] Save through validated atomic replacement and detect external edits before overwriting them.
 - [ ] Surface which connected or watched application accepted each document revision.
@@ -86,7 +89,7 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 
 - Slint integration that reuses its live preview instead of rebuilding its interpreter.
 - Other adapters selected by demand and demonstrated maintainability: GPUI, GTK, Floem, Dioxus or others.
-- Optional orchestration of existing Rust hot-patching tools.
+- Integrate the code hot-patching or rebuild path selected by M0, supporting both manual and agent Rust-source edits with measured compile/update latency.
 - Richer layout composition, widget picking and source navigation where adapters can support them.
 - Optional manual visual editor, plus additional editor and agent-client integrations over the proven contract.
 - macOS, Linux and browser/Wasm validation, each reported separately from Windows.

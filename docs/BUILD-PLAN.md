@@ -14,6 +14,8 @@ Read the [existing-tools review](EXISTING-TOOLS.md), then make minimal practical
 
 Check the target application dependency graph before treating hot-patching as a fix: the inspected launcher places UI in a separate workspace crate. A tool that patches only the executable crate may not cover those edits.
 
+Evaluate a manual `.rs` UI edit as well as presentation-data edits. Record the actual compile/update cycle, supported code changes, separate-library behaviour and rebuild fallback. Both manual and agent source edits should use that same backend; neither bypasses Rust compilation simply because of how it was authored.
+
 Deliver a decision record with the concrete gap, chosen dependencies and licence decision. Start implementation only after that record establishes value beyond the existing tools. A negative result is useful and should be recorded.
 
 Evaluate discovery, editing, rendered verification, undo and persistence as a complete agent workflow. Keep model hosting outside the scope: start with an existing agent's file and inspection tools.
@@ -47,6 +49,7 @@ Have an existing agent edit the presentation file and inspect the result. Provid
 Acceptance checks:
 
 - Each registered value changes visibly in the same process after a file edit.
+- Make equivalent manual edits in a normal code editor with no agent connected, then alternate manual and agent file edits. Both must use the same reload path and observe the latest values.
 - Record a real agent session covering an initial multi-property request, a relative refinement and an undo to the prior checkpoint or diff.
 - The agent verifies the rendered result and reports observation failures; successful file writes alone do not establish visual success.
 - The process ID remains unchanged and no Cargo/compiler invocation occurs during the data-edit sequence.
@@ -67,6 +70,7 @@ Implement an equivalent screen in Iced. Use the same document and core validatio
 Acceptance checks:
 
 - The shared data-edit sequence works in both examples without compiling Rust.
+- Repeat manual-only saves and alternating manual/agent presentation-file edits in Iced; an agent connection is not required for reload.
 - Repeat the initial agent request, relative refinement, undo and rendered verification session in Iced, recording prompt and application latency separately.
 - Each app retains its own state and real rendering.
 - Unsupported properties are reported clearly, including which adapter rejected them.
@@ -88,6 +92,7 @@ Acceptance checks:
 - An agent completes inspect, edit, verify, refine, undo and save using both real examples.
 - An edit supplies an expected revision; stale requests are rejected with the current revision and no partial application.
 - Changes made externally after loading are detected before save and cannot be silently overwritten.
+- An agent's stale edit or undo cannot overwrite an intervening manual edit. Keep tool-managed undo distinct from the code editor's undo history.
 - An unwritable file or failed replacement reports failure and keeps the previous file intact.
 - Each example reports which revision it accepted, so a successful file save is not mistaken for successful application.
 - Fixture changes affect only sample state, and cannot invoke real application actions.
