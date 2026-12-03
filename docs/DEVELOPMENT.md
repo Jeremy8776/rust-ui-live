@@ -1,0 +1,65 @@
+# Development checks and optional utilities
+
+Use one targeted Cargo process at a time with `-j 8` on the originating Windows machine. The live runner and its lifecycle check use Rust directly. GUI validation and binary packaging are separate optional tasks.
+
+## Rust checks
+
+From the checkout, run the checks for the packages affected by your change:
+
+```sh
+cargo test -p rust-ui-live-core --locked -j 8
+cargo test -p rust-ui-live --locked -j 8
+cargo test -p rust-ui-live-demo --locked -j 8
+cargo test -p rust-ui-live-iced --locked -j 8
+cargo clippy -p rust-ui-live --all-targets --locked -j 8 -- -D warnings
+```
+
+Build the CLI and standalone lifecycle check, then run the check directly:
+
+```sh
+cargo build -p rust-ui-live --locked -j 8
+cargo build -p rust-ui-live --example dev_smoke --locked -j 8
+./target/debug/examples/dev_smoke
+```
+
+This check uses a CPU-only host to exercise unsupported adapter fallback, initial build errors, startup recovery, dirty-preview protection, restored state, failed-build retention and shutdown. It creates isolated files under `.local`. It does not replace the native GUI integration check below. CI runs the relevant targeted tests, formatting, lint and lifecycle check; [validation records](validation/2026-12-03-ordered-fallbacks.md) distinguish local runs from CI.
+
+## Optional native GUI integration check
+
+`scripts/smoke.py` requires Python 3 and a Windows graphical session. It launches the real egui or Iced sample and uses its local editing protocol and app-reported status. It tests discovery, atomic preview batches, refinement, undo/save/revert, stale revisions, invalid values/files, external-edit conflicts, 30 same-process saves retaining sample input, and saved values in a fresh process.
+
+Build the CLI and each selected sample first, then run the checks one at a time:
+
+```sh
+cargo build -p rust-ui-live --locked -j 8
+cargo build -p rust-ui-live-demo --locked -j 8
+cargo build -p rust-ui-live-iced --locked -j 8
+python scripts/smoke.py --framework egui
+python scripts/smoke.py --framework iced
+```
+
+The script currently selects Windows `.exe` files. Its timings end at an app-reported egui layout pass or Iced view construction. They are not physical-display latency or pixel-diff measurements. Output and logs stay under `.local/check-*`.
+
+## Optional Windows binary ZIP
+
+`scripts/package.ps1` requires PowerShell, Python 3 for notice collection, Cargo's locked offline dependency metadata and the three prebuilt Windows executables. Build these packages first:
+
+```sh
+cargo build -p rust-ui-live --locked -j 8
+cargo build -p rust-ui-live-demo --locked -j 8
+cargo build -p rust-ui-live-iced --locked -j 8
+```
+
+Then, in PowerShell:
+
+```powershell
+./scripts/package.ps1
+```
+
+The helper assembles an unsigned development ZIP under `.local/dist`, including sample configuration, launchers, the project licence, collected dependency notices and a SHA-256 sidecar. `scripts/notices.py` is part of that pipeline and must remain available beside the packaging helper. It copies dependency notices from the locally cached Windows dependency graph.
+
+The ZIP supports running the prebuilt samples and editing presentation values. Editing Rust source requires the source checkout and Rust toolchain. Packaging is separate from the live development loop and does not publish a release or create a signed installer.
+
+## Removed prototype
+
+The PowerShell source watcher has been superseded by `rust-ui-live dev` and removed. Use the [README](../README.md) for the native runner and its ordered fallback procedure. Its older results remain in historical validation records.

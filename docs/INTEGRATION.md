@@ -27,7 +27,7 @@ Gate the watcher and editing endpoint behind the host's development feature or l
 
 ## Rust source saves
 
-`rust-ui-live dev` is the native Rust runner. It watches source/manifests, compiles one targeted package with `--locked -j 8`, copies executables into a separate run directory and swaps processes only after a successful build. It waits while a presentation preview is dirty. No Python or PowerShell helper is required. The old Windows script is a historical prototype.
+`rust-ui-live dev` is the native Rust runner. It watches source/manifests, compiles one targeted package with `--locked -j 8`, copies executables into a separate run directory and swaps processes only after a successful build. It waits while a presentation preview is dirty. No Python or PowerShell helper is required. The superseded PowerShell source watcher has been removed; use the Rust command for source saves.
 
 For a host that accepts the same options as the examples:
 
