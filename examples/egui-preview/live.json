@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "values": {
+    "surface": "#F6F5F1",
+    "accent": "#246B59",
+    "text": "#202C29",
+    "row_spacing": 14,
+    "font_size": 16,
+    "sidebar_width": 240
+  }
+}

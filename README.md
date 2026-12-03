@@ -1,52 +1,65 @@
 # Rust UI Live
 
-Agent-driven live UI editing for Rust applications, with a shared core and framework adapters.
+**Edit. Save. See it change.**
 
-**Status: planning. No runtime, editor or framework adapter has been implemented or tested yet.**
+Live UI development for Rust applications. Keep the window open while changing supported colours, spacing, text sizes and layout values in your usual editor.
 
-The primary workflow is: ask your existing agent to change the interface, watch supported changes appear in the running app, then refine or undo them in conversation. The aim is to change appearance and supported layout properties without recompiling Rust for each edit. The preview should use the application's actual widgets and renderer.
+**Status: early development.** The first slice contains a framework-independent settings loader and a compiled native egui example. Broader framework support and Rust-source hot-patching remain planned. This is not a finished v1 or an ArtCraft integration.
 
-For example: "Make the sidebar narrower, increase the spacing between these rows and lighten the background." The agent should discover the editable properties, apply a valid batch, inspect the rendered result and report what changed. See the [agent workflow](docs/AGENT-WORKFLOW.md) for the proposed contract and limitations.
+## Try the native example
 
-Manual edits in your normal code editor are also a first-class requirement. Saving a supported presentation file should trigger the same reload whether you or an agent edited it. Editing a Rust `.rs` file uses a separate compile-and-update path, with existing hot-patching tools evaluated for compatible changes and a clear rebuild fallback. The editing method does not change whether compilation is needed.
+Requires Rust 1.95 or later. From the repository root:
 
-Start with egui, prove the same workflow in Iced, then trial it in an existing application. Other frameworks can join through adapters that declare what they support.
+```sh
+cargo run -p rust-ui-live-demo --locked -j 8
+```
 
-## What changes live?
+Open [examples/egui-preview/live.json](examples/egui-preview/live.json), change a value and save. The example polls that one bounded file every 100 ms in a worker thread. It keeps the last valid settings after incomplete or invalid saves and shows the reason in the window.
 
-| Change | Intended approach | Rust compilation? |
-| --- | --- | --- |
-| Exposed colours, spacing and font sizes | Reload validated presentation data | No, after initial integration |
-| Registered panel sizes, alignment and visibility | Read properties in the existing UI code | No, within the exposed controls |
-| Loading, empty and error previews | Select application-provided fixtures | No, for fixtures already registered |
-| New widgets, Rust logic and unexposed layout | Normal build, optionally assisted by an existing hot-patching tool | Yes |
+Try `sidebar_width: 200` or `row_spacing: 22`. Enter some text, increase the counter or scroll first to check that your place survives. Colours use `#RRGGBB` strings.
 
-Each application needs an initial integration and build. This is not an automatic attachment tool for arbitrary existing binaries, and support will vary between frameworks. There is no claim of support for every Rust GUI library.
+```sh
+cargo run -p rust-ui-live-demo --locked -j 8 -- --describe
+cargo run -p rust-ui-live-demo --locked -j 8 -- --config path/to/live.json
+cargo run -p rust-ui-live-demo --locked -j 8 -- --no-watch
+cargo run -p rust-ui-live-demo --locked -j 8 -- --config .local/live.json --status-file .local/status.json
+```
 
-## Existing tools come first
+`--describe` prints supported property IDs, types, units and bounds without opening a window. `--no-watch` loads once, with a Reload now button. You can also run the compiled executable directly. For experiments, copy the checked-in settings to an ignored `.local` folder and pass its path with `--config`.
 
-There is already useful work in this area. The [existing-tools review](docs/EXISTING-TOOLS.md) covers Subsecond, native-theme, egui inspection, egui-thematic, Iced's development tools, Slint, Makepad and hot-lib-reloader.
+`--status-file` writes optional local JSON with accepted values, revision, diagnostics, sample state and the last completed egui layout pass. Tools can read that file directly; no computer use or screen control is required. A layout-pass report is not screenshot or pixel-level evidence.
 
-The proposed contribution is an agent-accessible editing, verification and persistence workflow across supported frameworks. Whether that warrants a new implementation must be established by the first milestone. Integrating with or contributing to existing projects is a valid outcome. A separate visual editor is optional; the agent loop is the first product requirement.
+## What updates live?
 
-## Read the plan
+| Change | Update path |
+| --- | --- |
+| Registered values in an external presentation file | Validate and reload; no Rust compile |
+| New Rust widgets, logic or hard-coded layout in `.rs` files | Compile; a future compatible backend may hot-patch, otherwise rebuild |
 
-- [Roadmap](ROADMAP.md): milestones, dependencies and completion gates.
-- [Build plan](docs/BUILD-PLAN.md): ordered work packages and acceptance checks.
-- [Architecture](docs/ARCHITECTURE.md): proposed boundaries and data flow.
-- [Agent workflow](docs/AGENT-WORKFLOW.md): command, live edit, verification, undo and save.
-- [Existing tools](docs/EXISTING-TOOLS.md): dated, source-linked comparison and reuse decisions.
-- [Contributing](CONTRIBUTING.md): how to work on this repository.
-- [Tracked work](https://github.com/Jeremy8776/rust-ui-live/issues): six ordered work packages across five milestones.
+Each application needs an initial integration and build. The example uses real egui widgets. It does not attach to arbitrary applications or reload Rust source. Manual edits and compatible development tools use the same file/reload path.
 
-## First demonstrable result
+The core contains no GUI types. Iced is the next framework proof; broader implementation support will only be claimed after it runs.
 
-Launch one small egui settings screen and ask an existing agent to change its colour, spacing, font size and panel width through a presentation file. Watch the same process update, then ask for a further adjustment and an undo. A counter, text field and scroll position should survive. A malformed file should leave the last valid UI visible and report a useful error. The agent must verify the visible result rather than just report a successful file write.
+## Development
 
-Record prompt-to-result time separately from edit-to-visible latency before building more tooling. Repeat the same contract with Iced before describing the implementation as cross-framework. The first proof can use the agent's normal file tools and existing inspection facilities; a new agent or model provider is not required.
+```sh
+cargo test -p rust-ui-live-core --locked -j 8
+cargo test -p rust-ui-live-demo --locked -j 8
+cargo build -p rust-ui-live-demo --locked -j 8
+```
 
-## Project boundaries
+On the originating Windows machine, use one Cargo process at a time and avoid workspace-wide builds. The example uses the lighter OpenGL backend.
 
-Rust UI Live is an independent personal project. ArtCraft is a proposed pilot, with no current integration, affiliation or upstream commitment. Existing applications retain their framework, widgets, document ownership and business logic.
+See the [first-slice validation record](docs/validation/2026-12-03-first-slice.md) for completed checks and remaining limits.
 
-No installation instructions are supplied yet because there is no working package. The licence for future code must be selected before accepting code contributions or publishing crates; this repository currently makes no open-source licence grant.
+- [Roadmap](ROADMAP.md)
+- [Build plan](docs/BUILD-PLAN.md)
+- [Live workflow](docs/LIVE-WORKFLOW.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Existing tools](docs/EXISTING-TOOLS.md)
+- [First-slice decision](docs/decisions/0001-small-file-driven-proof.md)
+- [Contributing](CONTRIBUTING.md)
+
+## Licence
+
+[MIT](LICENSE). Dependency licences remain their own. Rust UI Live is an independent personal project; ArtCraft is a proposed future pilot.
