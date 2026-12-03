@@ -17,6 +17,17 @@ fn source_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// Preserve native hit testing while eframe restores the saved window geometry.
+/// The shared runtime's first-frame monitor fit can otherwise maximise a snapped window.
+pub fn before_ui(ctx: &egui::Context, frame: &eframe::Frame) {
+    #[cfg(windows)]
+    craft_ui::runtime::windows::route_root(ctx, || {
+        craft_window::native::NativeWindow::of_handle(frame)
+    });
+    #[cfg(not(windows))]
+    let _ = (ctx, frame);
+}
+
 pub fn settings_path() -> PathBuf {
     source_root().join(".local/live-ui-profile/app.ron")
 }

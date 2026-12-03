@@ -2,7 +2,7 @@
 
 Use the real desktop shell when testing source edits. The isolated wrapper in this folder discards backend commands, never detects installed apps and leaves statuses at `Checking…`; it is not a substitute for the native app.
 
-This local integration was compiled against launcher main `b66948621694f54593a35aeb134269eb07d6d070` (0.20.7), using the launcher's existing UI, backend, catalogue, fonts and custom title bar. The operator confirmed that the native baseline was the expected UI. Code patching and runtime presentation properties are not enabled for this host: source saves take the targeted rebuild/restart path.
+This local integration was compiled against launcher main `b66948621694f54593a35aeb134269eb07d6d070` (0.20.7), using the launcher's existing UI, backend, catalogue, fonts and custom title bar. The operator confirmed that the native baseline was the expected UI. The normal development bootstrap uses targeted rebuild and restart. A separate experiment applied two edits to the view button in place. The [validation record](../../docs/validation/2026-12-03-native-launcher-startup.md#experimental-same-window-hot-reload) describes the tested boundary, timings, and the remaining work to connect it to the normal bootstrap.
 
 ## One-time opt-in integration
 
@@ -14,6 +14,8 @@ This local integration was compiled against launcher main `b66948621694f54593a35
 6. For this feature, make `settings_file::path` return `live_ui::settings_path()`. Keep the normal path otherwise. The trial copies preferences into this isolated profile once; it does not replace installed application settings. Make the existing portable-path helper conditional on `any(test, not(feature = "live-ui"))` if otherwise unused.
 7. After restoring settings, disable `auto_update` and `close_to_tray` in this development variant. This prevents automatic installs during the trial and makes window close end its watch session. It still uses the real backend: explicit install/open/update controls remain real actions.
 
+8. Keep the launcher's normal persisted geometry. For `live-ui` on Windows, replace the `Shell::ui` call to `framework::before_ui(ui.ctx(), frame)` with `live_ui::before_ui(ui.ctx(), frame)`. Add `craft-ui` and `craft-window` as optional workspace dependencies selected by `live-ui`. This keeps native hit testing and skips the first-frame monitor fit that can maximise a restored split-screen window. Keep using the app's regular framework hook outside the development variant.
+
 Build the CLI first, then build only the desktop package with `--features live-ui -j 8`. Set `RUST_UI_LIVE_CLI` to the CLI executable path and `RUST_UI_LIVE_TARGET_DIR` to the desired absolute Cargo target directory at build time. The prototype embeds these development-machine locations; moving the checkout or tool requires rebuilding it. The existing `ARTCRAFT_CATALOG_DIR` may point at the host's verified offline catalogue. These are integration/build settings, not user-facing product controls.
 
 ## Open and edit
@@ -24,6 +26,6 @@ Session logs are under the checkout's `.local/live-ui-runs`; `.local/live-ui-las
 
 ## Limits
 
-The local split-screen test currently fails: the shared window layer can maximise a restored window. Window bounds are included in session observations so this can be compared explicitly. Do not treat restored preferences as proof of restored window placement.
+The local Windows trial compared the launcher’s outer window bounds before and after reopening. Using the geometry hook restored the recorded split-screen position and size. Different monitor layouts and Windows Snap group membership still require separate validation.
 
 This is an explicit host integration, not attachment to any arbitrary executable. Source edits still compile. Host persistence restores saved preferences; in-memory searches, open drawers and scroll position are not yet qualified. Physical appearance and interaction are checked by the operator; protocol observations alone do not prove them. No launcher upstream PR or release is implied by this recipe.
