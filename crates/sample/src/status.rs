@@ -1,15 +1,13 @@
-use eframe::egui;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
 };
 
 /// Optional local status output, written away from the UI thread.
 pub struct StatusWriter {
     sender: Option<mpsc::SyncSender<String>>,
-    last_queued: String,
+    last_queued: Mutex<String>,
     error: Arc<Mutex<Option<String>>>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -21,16 +19,25 @@ impl StatusWriter {
         let published_error = Arc::clone(&error);
         let worker = thread::spawn(move || {
             for text in receiver {
-                let result = (|| -> std::io::Result<()> {
+                let write_once = || -> std::io::Result<()> {
                     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                         std::fs::create_dir_all(parent)?;
                     }
                     // The status is replaceable telemetry, never the user's settings file.
                     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-                    std::fs::write(&temporary, text)?;
+                    std::fs::write(&temporary, &text)?;
                     std::fs::rename(&temporary, &path)?;
                     Ok(())
-                })();
+                };
+                // Windows readers may briefly deny replacement while a file is open.
+                let mut result = write_once();
+                for _ in 0..5 {
+                    if result.is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    result = write_once();
+                }
                 *published_error.lock().expect("status error lock") = result
                     .err()
                     .map(|error| format!("Cannot write status: {error}"));
@@ -38,16 +45,17 @@ impl StatusWriter {
         });
         Self {
             sender: Some(sender),
-            last_queued: String::new(),
+            last_queued: Mutex::new(String::new()),
             error,
             worker: Some(worker),
         }
     }
 
-    pub fn submit(&mut self, report: serde_json::Value, ctx: &egui::Context) {
+    pub fn submit(&self, report: serde_json::Value) -> bool {
         let text = serde_json::to_string_pretty(&report).expect("status is serialisable");
-        if text == self.last_queued {
-            return;
+        let mut last = self.last_queued.lock().expect("status queue lock");
+        if text == *last {
+            return true;
         }
         match self
             .sender
@@ -55,11 +63,12 @@ impl StatusWriter {
             .expect("active status sender")
             .try_send(text.clone())
         {
-            Ok(()) => self.last_queued = text,
-            Err(mpsc::TrySendError::Full(_)) => {
-                ctx.request_repaint_after(Duration::from_millis(20))
+            Ok(()) => {
+                *last = text;
+                true
             }
-            Err(mpsc::TrySendError::Disconnected(_)) => {}
+            Err(mpsc::TrySendError::Full(_)) => false,
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
         }
     }
 

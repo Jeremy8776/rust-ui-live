@@ -10,7 +10,7 @@ pub struct Document {
     pub values: BTreeMap<String, Value>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Property {
     pub id: String,
     pub description: String,
@@ -18,14 +18,17 @@ pub struct Property {
     pub kind: PropertyKind,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PropertyKind {
     Number { min: f64, max: f64, unit: String },
     Colour,
+    Boolean,
+    Text { max_length: usize },
+    Choice { options: Vec<String> },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Schema {
     pub schema_version: u32,
     pub properties: Vec<Property>,
@@ -65,6 +68,13 @@ impl Schema {
                         && colour.starts_with('#')
                         && colour.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
                 }),
+                PropertyKind::Boolean => value.is_boolean(),
+                PropertyKind::Text { max_length } => value
+                    .as_str()
+                    .is_some_and(|text| text.chars().count() <= *max_length),
+                PropertyKind::Choice { options } => value
+                    .as_str()
+                    .is_some_and(|text| options.iter().any(|option| option == text)),
             };
             if !valid {
                 return Err(format!(
@@ -76,6 +86,11 @@ impl Schema {
                             format!("a number from {min} to {max} {unit}")
                         }
                         PropertyKind::Colour => "a colour in #RRGGBB format".to_owned(),
+                        PropertyKind::Boolean => "true or false".to_owned(),
+                        PropertyKind::Text { max_length } =>
+                            format!("text up to {max_length} characters"),
+                        PropertyKind::Choice { options } =>
+                            format!("one of {}", options.join(", ")),
                     }
                 ));
             }

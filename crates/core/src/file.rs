@@ -1,21 +1,25 @@
 use crate::{Document, Schema};
 use std::{fs::File, io::Read, path::PathBuf};
 
-const MAX_BYTES: u64 = 128 * 1024;
+pub(crate) const MAX_BYTES: u64 = 128 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct Snapshot {
     pub document: Document,
     /// Increases only when a different valid set of values is accepted.
     pub revision: u64,
+    pub accepted_revision: u64,
     pub error: Option<String>,
     /// True until an external document has been accepted at least once.
     pub using_baseline: bool,
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub conflict: bool,
 }
 
 pub struct LiveFile {
-    path: PathBuf,
-    schema: Schema,
+    pub(crate) path: PathBuf,
+    pub(crate) schema: Schema,
     snapshot: Snapshot,
     last_attempt: Option<Result<Vec<u8>, String>>,
 }
@@ -29,8 +33,12 @@ impl LiveFile {
             snapshot: Snapshot {
                 document: baseline,
                 revision: 0,
+                accepted_revision: 0,
                 error: None,
                 using_baseline: true,
+                dirty: false,
+                can_undo: false,
+                conflict: false,
             },
             last_attempt: None,
         })
@@ -52,6 +60,7 @@ impl LiveFile {
             Ok(document) => {
                 if self.snapshot.using_baseline || document != self.snapshot.document {
                     self.snapshot.revision += 1;
+                    self.snapshot.accepted_revision = self.snapshot.revision;
                     self.snapshot.document = document;
                 }
                 self.snapshot.using_baseline = false;
@@ -67,7 +76,7 @@ impl LiveFile {
     }
 }
 
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let file = File::open(path).map_err(|error| format!("Cannot read settings: {error}"))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)

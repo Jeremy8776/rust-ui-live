@@ -1,5 +1,7 @@
 # Existing tools and reuse assessment
 
+This was the initial source review. The current implementation reuses the GUI frameworks and parsers, adds the shared editing layer, and selects Cargo build/restart as its source-update backend. See [the working validation](validation/2026-12-03-v01.md). Optional theme and hot-patching comparisons remain future work.
+
 Source review: 3 December 2026. Scope: primary project documentation and repositories. None of these tools was installed, compiled, benchmarked or exercised as part of this review. Upstream claims require practical validation against chosen versions and the target app.
 
 ## What already exists

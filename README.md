@@ -2,64 +2,87 @@
 
 **Edit. Save. See it change.**
 
-Live UI development for Rust applications. Keep the window open while changing supported colours, spacing, text sizes and layout values in your usual editor.
+Live UI development for Rust. Change supported presentation values in your normal editor while the actual application stays open, or use the direct CLI for temporary previews, undo and explicit save.
 
-**Status: early development.** The first slice contains a framework-independent settings loader and a compiled native egui example. Broader framework support and Rust-source hot-patching remain planned. This is not a finished v1 or an ArtCraft integration.
+**Working development version:** native egui and Iced examples, a framework-independent core, local editing controls and a Windows source-save rebuild runner. No computer use is required. See [validation](docs/validation/2026-12-03-v01.md) for evidence and limits.
 
-## Try the native example
+## Start
 
-Requires Rust 1.95 or later. From the repository root:
+Requires Rust 1.95 or later for a source checkout. On Windows, this starts a native preview and watches Rust source saves:
 
-```sh
-cargo run -p rust-ui-live-demo --locked -j 8
+```powershell
+.\scripts\watch-source.ps1
 ```
 
-Open [examples/egui-preview/live.json](examples/egui-preview/live.json), change a value and save. The example polls that one bounded file every 100 ms in a worker thread. It keeps the last valid settings after incomplete or invalid saves and shows the reason in the window.
+It builds targeted packages with eight jobs, copies the running executable away from Cargo's output, and keeps the old preview on build failure. Saved sample input is restored after successful rebuilds. Unsaved presentation previews must be saved or reverted before the runner replaces the process.
 
-Try `sidebar_width: 200` or `row_spacing: 22`. Enter some text, increase the counter or scroll first to check that your place survives. Colours use `#RRGGBB` strings.
+For a simple presentation-only session:
 
-```sh
-cargo run -p rust-ui-live-demo --locked -j 8 -- --describe
-cargo run -p rust-ui-live-demo --locked -j 8 -- --config path/to/live.json
-cargo run -p rust-ui-live-demo --locked -j 8 -- --no-watch
-cargo run -p rust-ui-live-demo --locked -j 8 -- --config .local/live.json --status-file .local/status.json
+```powershell
+New-Item -ItemType Directory .local -Force
+Copy-Item examples/egui-preview/live.json .local/live-v01.json
+cargo build -p rust-ui-live --locked -j 8
+cargo build -p rust-ui-live-demo --locked -j 8
+.\target\debug\rust-ui-live-demo.exe --config .local/live-v01.json --session .local/egui.session.json
 ```
 
-`--describe` prints supported property IDs, types, units and bounds without opening a window. `--no-watch` loads once, with a Reload now button. You can also run the compiled executable directly. For experiments, copy the checked-in settings to an ignored `.local` folder and pass its path with `--config`.
+Edit `.local/live-v01.json` and save. Colours, text size, spacing, sidebar width, heading and visibility update without compilation. The `fixture` field selects isolated populated, empty, loading or error content. Invalid or incomplete saves retain the last valid settings.
 
-`--status-file` writes optional local JSON with accepted values, revision, diagnostics, sample state and the last completed egui layout pass. Tools can read that file directly; no computer use or screen control is required. A layout-pass report is not screenshot or pixel-level evidence.
+Use `rust-ui-live-iced` instead of `rust-ui-live-demo` for the Iced example, with a different session path. Both accept the same document. These are real toolkit widgets; identical pixels are not promised.
 
-## What updates live?
+## Direct editing controls
 
-| Change | Update path |
+Use the CLI built above from another terminal. The running preview is an executable, so it does not keep a Cargo process alive:
+
+```powershell
+.\target\debug\rust-ui-live.exe inspect --session .local/egui.session.json
+.\target\debug\rust-ui-live.exe preview --session .local/egui.session.json --revision 1 --set sidebar_width=200 --set row_spacing=22
+```
+
+Use the **actual** `state.revision` returned by inspection. The response contains a new revision for the next command.
+
+| Command | Effect |
 | --- | --- |
-| Registered values in an external presentation file | Validate and reload; no Rust compile |
-| New Rust widgets, logic or hard-coded layout in `.rs` files | Compile; a future compatible backend may hot-patch, otherwise rebuild |
+| `describe` | Property IDs, types, units, bounds and choices |
+| `inspect` | Current values, revision, diagnostics and latest app observation |
+| `preview` | Validate and apply a temporary batch; the file stays unchanged |
+| `undo` | Reverse the last unsaved batch |
+| `revert` | Discard the preview and return to the current file |
+| `save` | Persist the preview after external-change checks |
+| `close` | Ask the development app to close, refusing an unsaved preview |
 
-Each application needs an initial integration and build. The example uses real egui widgets. It does not attach to arbitrary applications or reload Rust source. Manual edits and compatible development tools use the same file/reload path.
+All modifying commands require `--revision`. Rejected commands exit 1 with JSON diagnostics. Usage/connection failures exit 2. Manual saves and connected tools use the same core. [Protocol and persistence details](docs/PROTOCOL.md).
 
-The core contains no GUI types. Iced is the next framework proof; broader implementation support will only be claimed after it runs.
+## Rust source versus presentation files
 
-## Development
+Presentation values reload in the same process. `.rs` changes still compile: the Windows source runner performs build/restart with failure recovery, rather than pretending that Rust code can be interpreted without a compiler. Arbitrary host apps must supply their own state-restoration policy; the examples restore only sample input.
 
-```sh
+This is an integration library, not an automatic attachment tool for arbitrary installed binaries. [Add it to an application](docs/INTEGRATION.md).
+
+## Build and check
+
+Use one Cargo process at a time on the originating Windows machine:
+
+```powershell
 cargo test -p rust-ui-live-core --locked -j 8
 cargo test -p rust-ui-live-demo --locked -j 8
+cargo test -p rust-ui-live-iced --locked -j 8
+cargo build -p rust-ui-live --locked -j 8
 cargo build -p rust-ui-live-demo --locked -j 8
+cargo build -p rust-ui-live-iced --locked -j 8
+python scripts/smoke.py --framework egui
+python scripts/smoke.py --framework iced
+.\scripts\package.ps1
 ```
 
-On the originating Windows machine, use one Cargo process at a time and avoid workspace-wide builds. The example uses the lighter OpenGL backend.
+The last command creates an unsigned portable Windows development ZIP under `.local/dist`, with both previews and the CLI. It needs no Rust installation to run. It is not a signed installer or a crates.io release.
 
-See the [first-slice validation record](docs/validation/2026-12-03-first-slice.md) for completed checks and remaining limits.
+## Status and limits
 
-- [Roadmap](ROADMAP.md)
-- [Build plan](docs/BUILD-PLAN.md)
-- [Live workflow](docs/LIVE-WORKFLOW.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Existing tools](docs/EXISTING-TOOLS.md)
-- [First-slice decision](docs/decisions/0001-small-file-driven-proof.md)
-- [Contributing](CONTRIBUTING.md)
+Windows x64 has been exercised. Other platforms are unqualified. Direct observations identify egui layout passes or Iced view construction, not physical display latency or pixel-level screenshot verification. Saving detects observed external edits, but is not a transaction with arbitrary non-cooperating editors during the final filesystem rename. Keep session manifests private; they contain local access tokens.
 
-## Licence
+ArtCraft adoption, a hot-patching backend and further adapters remain separate work. Nothing in an installed Craft application is modified by these examples.
 
-[MIT](LICENSE). Dependency licences remain their own. Rust UI Live is an independent personal project; ArtCraft is a proposed future pilot.
+[Roadmap](ROADMAP.md) | [Live workflow](docs/LIVE-WORKFLOW.md) | [Architecture](docs/ARCHITECTURE.md) | [Existing tools](docs/EXISTING-TOOLS.md) | [Contributing](CONTRIBUTING.md)
+
+[MIT](LICENSE). Dependency licences remain their own.

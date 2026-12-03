@@ -1,5 +1,5 @@
 mod settings;
-mod status;
+
 mod watcher;
 
 #[cfg(test)]
@@ -7,53 +7,18 @@ mod tests;
 
 use eframe::egui;
 use rust_ui_live_core::LiveFile;
-use status::StatusWriter;
+use rust_ui_live_sample::{Options, status::StatusWriter};
 use std::path::PathBuf;
 use watcher::Watcher;
 
-fn main() -> eframe::Result {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("live.json");
-    let mut watch = true;
-    let mut status_path = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(argument) = args.next() {
-        match argument.as_str() {
-            "--describe" => {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&settings::schema()).unwrap()
-                );
-                return Ok(());
-            }
-            "--config" => {
-                path = args
-                    .next()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| usage_error("--config needs a path"));
-            }
-            "--no-watch" => watch = false,
-            "--status-file" => {
-                status_path = Some(
-                    args.next()
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| usage_error("--status-file needs a path")),
-                );
-            }
-            "--help" | "-h" => {
-                println!(
-                    "Rust UI Live\n\n--config PATH       Settings file (default: example live.json)\n--describe          Print supported properties as JSON\n--status-file PATH  Write accepted/UI-pass status as JSON\n--no-watch          Load once; changes require Reload now\n\nSave live.json to update the running window. Rust source edits still require a build."
-                );
-                return Ok(());
-            }
-            _ => usage_error(&format!("Unknown argument: {argument}")),
-        }
-    }
-    if status_path
-        .as_ref()
-        .is_some_and(|status| std::path::absolute(status).ok() == std::path::absolute(&path).ok())
-    {
-        usage_error("Settings and status output must be different files");
-    }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(cli) = Options::parse(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("live.json"))
+        .map_err(std::io::Error::other)?
+    else {
+        return Ok(());
+    };
+    let restored =
+        rust_ui_live_sample::restore(cli.restore_path.as_deref()).map_err(std::io::Error::other)?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 720.0])
@@ -65,28 +30,31 @@ fn main() -> eframe::Result {
         "Rust UI Live",
         options,
         Box::new(move |context| {
-            let file = LiveFile::new(path.clone(), settings::schema(), settings::baseline())
+            let file = LiveFile::new(cli.path.clone(), settings::schema(), settings::baseline())
                 .map_err(std::io::Error::other)?;
             Ok(Box::new(Preview {
-                watcher: Watcher::new(file, context.egui_ctx.clone(), watch),
-                path,
-                name: "My workspace".into(),
-                counter: 0,
-                quick_actions: true,
-                selected: "Workspace",
+                watcher: Watcher::start(
+                    file,
+                    context.egui_ctx.clone(),
+                    cli.watch,
+                    cli.session_path,
+                )
+                .map_err(std::io::Error::other)?,
+                path: cli.path,
+                name: restored.name,
+                counter: restored.counter,
+                quick_actions: restored.quick_actions,
+                selected: restored.selected,
                 styled_revision: None,
-                watch,
-                status: status_path.map(StatusWriter::new),
+                watch: cli.watch,
+                status: cli.status_path.map(StatusWriter::new),
                 scroll_id: None,
-                scroll_y: 0.0,
+                scroll_y: restored.scroll_y,
+                restore_scroll: Some(restored.scroll_y),
             }))
         }),
     )
-}
-
-fn usage_error(message: &str) -> ! {
-    eprintln!("{message}\nUse --help for options.");
-    std::process::exit(2)
+    .map_err(Into::into)
 }
 
 struct Preview {
@@ -95,15 +63,21 @@ struct Preview {
     name: String,
     counter: u32,
     quick_actions: bool,
-    selected: &'static str,
+    selected: String,
     styled_revision: Option<u64>,
     watch: bool,
     status: Option<StatusWriter>,
     scroll_id: Option<egui::Id>,
     scroll_y: f32,
+    restore_scroll: Option<f32>,
 }
 
 impl eframe::App for Preview {
+    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.watcher.closing() {
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(root);
     }
@@ -143,7 +117,7 @@ impl Preview {
                 ui.strong("Rust UI Live");
                 ui.separator();
                 ui.label(if self.watch {
-                    "Live preview"
+                    rust_ui_live_sample::BUILD_LABEL
                 } else {
                     "Manual reload"
                 });
@@ -167,6 +141,12 @@ impl Preview {
                 } else {
                     "File loaded"
                 });
+                if state.dirty {
+                    ui.label("Preview, not saved");
+                }
+                if state.conflict {
+                    ui.label("External file changed: revert before saving");
+                }
             });
             if let Some(error) = &state.error {
                 ui.colored_label(egui::Color32::from_rgb(150, 63, 28), error);
@@ -177,24 +157,33 @@ impl Preview {
             }
             ui.small(self.path.display().to_string());
         });
-        let sidebar = egui::Panel::left("navigation")
-            .resizable(false)
-            .exact_size(settings::number(document, "sidebar_width"))
-            .show(root, |ui| {
-                ui.add_space(16.0);
-                ui.strong("Preferences");
-                for name in ["Workspace", "Appearance", "Shortcuts"] {
-                    if ui.selectable_label(self.selected == name, name).clicked() {
-                        self.selected = name;
-                    }
-                }
-                ui.separator();
-                ui.label("Change the file. Keep your place.");
-                ui.small("Colours, spacing, text size and sidebar width are live.");
-            });
+        let sidebar = if document.values["sidebar_visible"]
+            .as_bool()
+            .expect("validated visibility")
+        {
+            Some(
+                egui::Panel::left("navigation")
+                    .resizable(false)
+                    .exact_size(settings::number(document, "sidebar_width"))
+                    .show(root, |ui| {
+                        ui.add_space(16.0);
+                        ui.strong("Preferences");
+                        for name in ["Workspace", "Appearance", "Shortcuts"] {
+                            if ui.selectable_label(self.selected == name, name).clicked() {
+                                self.selected = name.into();
+                            }
+                        }
+                        ui.separator();
+                        ui.label("Change the file. Keep your place.");
+                        ui.small("Colours, spacing, text size and sidebar width are live.");
+                    }),
+            )
+        } else {
+            None
+        };
         egui::CentralPanel::default().show(root, |ui| {
             ui.add_space(16.0);
-            ui.heading(format!("{} preferences", self.selected));
+            ui.heading(document.values["heading"].as_str().expect("validated heading"));
             ui.label("Edit live.json in your usual editor and save.");
             ui.separator();
             ui.label("Workspace name");
@@ -206,36 +195,33 @@ impl Preview {
             });
             ui.separator();
             let scroll = egui::ScrollArea::vertical().id_salt("sample-content").show(ui, |ui| {
-                for index in 1..=40 {
+                    let fixture = document.values["fixture"].as_str().expect("validated fixture");
+                    if fixture != "populated" { ui.label(match fixture { "loading" => "Loading sample content...", "empty" => "No sample settings yet.", _ => "Sample error: nothing was changed." }); }
+                    for index in 1..=if fixture == "populated" { 40 } else { 0 } {
                     ui.group(|ui| {
                         ui.strong(format!("Setting {index:02}"));
                         ui.label("Scroll position and entered text should survive presentation edits.");
                     });
                 }
             });
+            if let Some(offset) = self.restore_scroll.take() { let mut restored = scroll.state; restored.offset.y = offset; restored.store(&ctx, scroll.id); ctx.request_repaint(); }
             self.scroll_id = Some(scroll.id);
             self.scroll_y = scroll.state.offset.y;
         });
-        if let Some(status) = &mut self.status {
-            status.submit(
-                serde_json::json!({
-                    "schema_version": 1,
-                    "pid": std::process::id(),
-                    "accepted_revision": state.revision,
-                    "ui_revision": state.revision,
-                    "observation": "egui_layout_pass",
-                    "sidebar_width": sidebar.response.rect.width(),
-                    "using_baseline": state.using_baseline,
-                    "error": state.error,
-                    "values": document.values,
-                    "sample_state": {
-                        "name": self.name, "counter": self.counter,
-                        "selected": self.selected, "quick_actions": self.quick_actions,
-                        "scroll_y": self.scroll_y
-                    }
-                }),
-                &ctx,
-            );
+        let observation = serde_json::json!({
+            "schema_version": 1, "framework": "egui", "build_label": rust_ui_live_sample::BUILD_LABEL,
+            "pid": std::process::id(), "revision": state.revision, "accepted_revision": state.accepted_revision, "ui_revision": state.revision,
+            "observation": "egui_layout_pass", "sidebar_width": sidebar.map_or(0.0, |panel| panel.response.rect.width()),
+            "using_baseline": state.using_baseline, "error": state.error,
+            "dirty": state.dirty, "conflict": state.conflict, "values": document.values,
+            "sample_state": { "name": self.name, "counter": self.counter, "selected": self.selected,
+                "quick_actions": self.quick_actions, "scroll_y": self.scroll_y }
+        });
+        self.watcher.observe(observation.clone());
+        if let Some(status) = &self.status
+            && !status.submit(observation)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(20));
         }
     }
 }

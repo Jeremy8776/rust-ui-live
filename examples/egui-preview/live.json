@@ -6,6 +6,9 @@
     "text": "#202C29",
     "row_spacing": 14,
     "font_size": 16,
-    "sidebar_width": 240
+    "sidebar_width": 240,
+    "heading": "Workspace preferences",
+    "sidebar_visible": true,
+    "fixture": "populated"
   }
 }

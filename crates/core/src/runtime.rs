@@ -1,0 +1,228 @@
+use crate::{
+    EditSession, Operation, Request, Response, SessionInfo, Snapshot,
+    protocol::{read_message, write_message},
+};
+use serde_json::Value;
+use std::{
+    fs::OpenOptions,
+    io::Write,
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+enum Command {
+    Reload,
+    Stop,
+}
+
+/// One worker owns file reloads and editing. The UI only reads snapshots.
+pub struct Runtime {
+    state: Arc<Mutex<Snapshot>>,
+    observation: Arc<Mutex<Option<Value>>>,
+    commands: mpsc::Sender<Command>,
+    worker: Option<thread::JoinHandle<()>>,
+    close_requested: Arc<AtomicBool>,
+}
+
+impl Runtime {
+    pub fn start(
+        mut session: EditSession,
+        watch: bool,
+        manifest: Option<PathBuf>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        let endpoint = manifest.map(Endpoint::new).transpose()?;
+        let state = Arc::new(Mutex::new(session.snapshot()));
+        let observation = Arc::new(Mutex::new(None));
+        let published = Arc::clone(&state);
+        let observed = Arc::clone(&observation);
+        let close_requested = Arc::new(AtomicBool::new(false));
+        let closing = Arc::clone(&close_requested);
+        let (commands, receiver) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut next_poll = Instant::now();
+            loop {
+                match receiver.recv_timeout(Duration::from_millis(10)) {
+                    Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(Command::Reload) => {
+                        session.reload();
+                        publish(&session, &published);
+                        wake();
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if watch && Instant::now() >= next_poll {
+                    next_poll = Instant::now() + Duration::from_millis(100);
+                    if session.poll() {
+                        publish(&session, &published);
+                        wake();
+                    }
+                }
+                if let Some(endpoint) = &endpoint {
+                    // Bound request work per tick so file watching cannot starve.
+                    for _ in 0..8 {
+                        let Ok((mut stream, _)) = endpoint.listener.accept() else {
+                            break;
+                        };
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+                        let response = dispatch(
+                            &mut stream,
+                            &endpoint.info.token,
+                            &mut session,
+                            &observed,
+                            &closing,
+                        );
+                        publish(&session, &published);
+                        wake();
+                        // Invalid/unauthenticated messages receive no application state.
+                        if let Ok(response) = response {
+                            let _ = write_message(&mut stream, &response);
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            state,
+            observation,
+            commands,
+            worker: Some(worker),
+            close_requested,
+        })
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.state.lock().expect("snapshot lock").clone()
+    }
+    pub fn close_requested(&self) -> bool {
+        self.close_requested.load(Ordering::Relaxed)
+    }
+    pub fn record_observation(&self, value: Value) {
+        *self.observation.lock().expect("observation lock") = Some(value);
+    }
+    pub fn reload(&self) {
+        let _ = self.commands.send(Command::Reload);
+    }
+}
+
+fn publish(session: &EditSession, state: &Mutex<Snapshot>) {
+    *state.lock().expect("snapshot lock") = session.snapshot();
+}
+
+fn dispatch(
+    stream: &mut TcpStream,
+    token: &str,
+    session: &mut EditSession,
+    observation: &Mutex<Option<Value>>,
+    closing: &AtomicBool,
+) -> Result<Response, String> {
+    let request: Request =
+        serde_json::from_slice(&read_message(stream)?).map_err(|e| e.to_string())?;
+    if request.token != token {
+        return Err("Invalid session token".into());
+    }
+    let describe = matches!(request.operation, Operation::Describe);
+    let result = if !matches!(request.operation, Operation::Preview) && !request.changes.is_empty()
+    {
+        Err("changes are only valid for preview".to_owned())
+    } else {
+        match request.operation {
+            Operation::Inspect | Operation::Describe => Ok(()),
+            Operation::Preview => request
+                .expected_revision
+                .ok_or_else(|| "expected_revision is required".to_owned())
+                .and_then(|revision| session.preview(revision, request.changes)),
+            Operation::Save => request
+                .expected_revision
+                .ok_or_else(|| "expected_revision is required".to_owned())
+                .and_then(|revision| session.save(revision)),
+            Operation::Undo => request
+                .expected_revision
+                .ok_or_else(|| "expected_revision is required".to_owned())
+                .and_then(|revision| session.undo(revision)),
+            Operation::Revert => request
+                .expected_revision
+                .ok_or_else(|| "expected_revision is required".to_owned())
+                .and_then(|revision| session.revert(revision)),
+            Operation::Close => request
+                .expected_revision
+                .ok_or_else(|| "expected_revision is required".to_owned())
+                .and_then(|revision| session.ready_to_close(revision))
+                .map(|()| closing.store(true, Ordering::Relaxed)),
+        }
+    };
+    Ok(Response {
+        ok: result.is_ok(),
+        error: result.err(),
+        state: session.snapshot(),
+        schema: describe.then(|| session.schema().clone()),
+        observation: observation.lock().expect("observation lock").clone(),
+    })
+}
+
+struct Endpoint {
+    listener: TcpListener,
+    info: SessionInfo,
+    path: PathBuf,
+}
+
+impl Endpoint {
+    fn new(path: PathBuf) -> Result<Self, String> {
+        let listener =
+            TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let mut random = [0; 32];
+        getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+        let info = SessionInfo {
+            protocol_version: 1,
+            address: listener.local_addr().map_err(|e| e.to_string())?,
+            token: random.iter().map(|byte| format!("{byte:02x}")).collect(),
+            pid: std::process::id(),
+        };
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(|e| {
+            format!("Cannot create session manifest (use a new path if one already exists): {e}")
+        })?;
+        file.write_all(&serde_json::to_vec(&info).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            listener,
+            info,
+            path,
+        })
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        if let Ok(bytes) = crate::file::read_bounded(&self.path)
+            && serde_json::from_slice::<SessionInfo>(&bytes)
+                .is_ok_and(|info| info.token == self.info.token)
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}

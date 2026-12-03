@@ -171,3 +171,46 @@ fn an_invalid_bundled_baseline_is_not_silently_accepted() {
     let fixture = Fixture::new();
     assert!(LiveFile::new(fixture.path(), schema(), document(99)).is_err());
 }
+
+#[path = "editing_tests.rs"]
+mod editing;
+
+#[test]
+fn typed_text_boolean_and_choice_fields_reject_invalid_values() {
+    let schema = Schema {
+        schema_version: 1,
+        properties: vec![
+            Property {
+                id: "title".into(),
+                description: String::new(),
+                kind: PropertyKind::Text { max_length: 4 },
+            },
+            Property {
+                id: "visible".into(),
+                description: String::new(),
+                kind: PropertyKind::Boolean,
+            },
+            Property {
+                id: "fixture".into(),
+                description: String::new(),
+                kind: PropertyKind::Choice {
+                    options: vec!["empty".into(), "full".into()],
+                },
+            },
+        ],
+    };
+    let valid: Document = serde_json::from_value(
+        json!({"schema_version":1,"values":{"title":"Test","visible":true,"fixture":"empty"}}),
+    )
+    .unwrap();
+    assert!(schema.validate(&valid).is_ok());
+    for (id, value) in [
+        ("title", json!("Too long")),
+        ("visible", json!("false")),
+        ("fixture", json!("missing")),
+    ] {
+        let mut invalid = valid.clone();
+        invalid.values.insert(id.into(), value);
+        assert!(schema.validate(&invalid).is_err());
+    }
+}

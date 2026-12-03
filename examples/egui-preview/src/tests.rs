@@ -9,7 +9,7 @@ fn headless_ui_pass_keeps_sample_state_through_live_edits_and_invalid_saves() {
     let folder = std::env::temp_dir().join(format!("rust-ui-live-layout-{}", std::process::id()));
     fs::create_dir(&folder).unwrap();
     let path = folder.join("live.json");
-    fs::write(&path, settings::BUNDLED).unwrap();
+    fs::write(&path, rust_ui_live_sample::BUNDLED).unwrap();
     let context = egui::Context::default();
     let file = LiveFile::new(path.clone(), settings::schema(), settings::baseline()).unwrap();
     let mut preview = Preview {
@@ -18,12 +18,13 @@ fn headless_ui_pass_keeps_sample_state_through_live_edits_and_invalid_saves() {
         name: "Keep this name".into(),
         counter: 7,
         quick_actions: false,
-        selected: "Shortcuts",
+        selected: "Shortcuts".into(),
         styled_revision: None,
         watch: true,
         status: None,
         scroll_id: None,
         scroll_y: 0.0,
+        restore_scroll: None,
     };
     let draw = |preview: &mut Preview| {
         let mut output = context.run_ui(
@@ -63,13 +64,13 @@ fn headless_ui_pass_keeps_sample_state_through_live_edits_and_invalid_saves() {
     assert_eq!(preview.counter, 7);
     assert_eq!(preview.selected, "Shortcuts");
     assert!(!preview.quick_actions);
-    let accepted = preview.watcher.snapshot().revision;
+    let accepted = preview.watcher.snapshot().accepted_revision;
     fs::write(&path, "{").unwrap();
     wait_until(|| preview.watcher.snapshot().error.is_some());
     draw(&mut preview);
-    assert_eq!(preview.watcher.snapshot().revision, accepted);
+    assert_eq!(preview.watcher.snapshot().accepted_revision, accepted);
     assert_eq!(preview.watcher.snapshot().document, changed);
-    fs::write(&path, settings::BUNDLED).unwrap();
+    fs::write(&path, rust_ui_live_sample::BUNDLED).unwrap();
     wait_until(|| preview.watcher.snapshot().error.is_none());
     draw(&mut preview);
     drop(preview);
