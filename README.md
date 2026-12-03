@@ -32,6 +32,7 @@ The proposed contribution is a common editing and persistence workflow across su
 - [Architecture](docs/ARCHITECTURE.md): proposed boundaries and data flow.
 - [Existing tools](docs/EXISTING-TOOLS.md): dated, source-linked comparison and reuse decisions.
 - [Contributing](CONTRIBUTING.md): how to work on this repository.
+- [Tracked work](https://github.com/Jeremy8776/rust-ui-live/issues): six ordered work packages across five milestones.
 
 ## First demonstrable result
 

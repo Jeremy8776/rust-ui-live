@@ -4,6 +4,18 @@ Updated 3 December 2026. All implementation milestones are unstarted. Dates belo
 
 The outcome is a shorter edit-to-preview loop in existing Rust applications. Framework count is secondary to reliable live edits, saved results and truthful capability reporting.
 
+## GitHub work queue
+
+| Milestone | Tracked work |
+| --- | --- |
+| [M0](https://github.com/Jeremy8776/rust-ui-live/milestone/1) | [#1: Reuse and scope decision](https://github.com/Jeremy8776/rust-ui-live/issues/1) |
+| [M1](https://github.com/Jeremy8776/rust-ui-live/milestone/2) | [#2: Shared loader](https://github.com/Jeremy8776/rust-ui-live/issues/2), [#3: egui proof](https://github.com/Jeremy8776/rust-ui-live/issues/3) |
+| [M2](https://github.com/Jeremy8776/rust-ui-live/milestone/3) | [#4: Iced and adapter contract](https://github.com/Jeremy8776/rust-ui-live/issues/4) |
+| [M3](https://github.com/Jeremy8776/rust-ui-live/milestone/4) | [#5: Editor and persistence](https://github.com/Jeremy8776/rust-ui-live/issues/5) |
+| [M4](https://github.com/Jeremy8776/rust-ui-live/milestone/5) | [#6: Existing-app pilot](https://github.com/Jeremy8776/rust-ui-live/issues/6) |
+
+Issues carry the working acceptance checklist. Update this roadmap when scope or milestone gates change.
+
 ## M0: Establish what to reuse
 
 **Depends on:** nothing. **Status:** source review drafted; practical evaluation outstanding.
