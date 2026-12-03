@@ -1,0 +1,23 @@
+[package]
+name = "rust-ui-live-egui-workbench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rust-ui-live-core = { path = "../../crates/core" }
+# The real library whose components are designed here.
+rust-ui-live-egui-widgets = { path = "../egui-widgets" }
+eframe = { version = "=0.36.2", default-features = false, features = ["glow", "default_fonts", "x11"] }
+# Optional code hot-patching under `dx serve --hot-patch`. Keep in the dx 0.7 line.
+dioxus-devtools = { version = "~0.7.10", optional = true }
+subsecond = { version = "~0.7.10", optional = true }
+
+[features]
+hotpatch = ["dep:dioxus-devtools", "dep:subsecond"]
+
+[lints]
+workspace = true

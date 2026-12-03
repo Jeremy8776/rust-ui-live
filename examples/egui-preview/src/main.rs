@@ -185,7 +185,11 @@ impl Preview {
         };
         egui::CentralPanel::default().show(root, |ui| {
             ui.add_space(16.0);
-            ui.heading(document.values["heading"].as_str().expect("validated heading"));
+            ui.heading(
+                document.values["heading"]
+                    .as_str()
+                    .expect("validated heading"),
+            );
             ui.label("Edit live.json in your usual editor and save.");
             ui.small("Code marker 0");
             ui.separator();
@@ -193,21 +197,35 @@ impl Preview {
             ui.text_edit_singleline(&mut self.name);
             ui.checkbox(&mut self.quick_actions, "Show quick actions");
             ui.horizontal(|ui| {
-                if ui.button("Add one").clicked() { self.counter = self.counter.saturating_add(1); }
+                if ui.button("Add one").clicked() {
+                    self.counter = self.counter.saturating_add(1);
+                }
                 ui.label(format!("Counter: {}", self.counter));
             });
             ui.separator();
-            let scroll = egui::ScrollArea::vertical().id_salt("sample-content").show(ui, |ui| {
-                    let fixture = document.values["fixture"].as_str().expect("validated fixture");
-                    if fixture != "populated" { ui.label(match fixture { "loading" => "Loading sample content...", "empty" => "No sample settings yet.", _ => "Sample error: nothing was changed." }); }
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt("sample-content")
+                .show(ui, |ui| {
+                    let fixture = document.values["fixture"]
+                        .as_str()
+                        .expect("validated fixture");
+                    if fixture != "populated" {
+                        ui.label(match fixture {
+                            "loading" => "Loading sample content...",
+                            "empty" => "No sample settings yet.",
+                            _ => "Sample error: nothing was changed.",
+                        });
+                    }
                     for index in 1..=if fixture == "populated" { 40 } else { 0 } {
-                    ui.group(|ui| {
-                        ui.strong(format!("Setting {index:02}"));
-                        ui.label("Scroll position and entered text should survive presentation edits.");
-                    });
-                }
-            });
-            if let Some(offset) = self.restore_scroll.take() { let mut restored = scroll.state; restored.offset.y = offset; restored.store(&ctx, scroll.id); ctx.request_repaint(); }
+                        rust_ui_live_egui_widgets::cards::setting_card(ui, index);
+                    }
+                });
+            if let Some(offset) = self.restore_scroll.take() {
+                let mut restored = scroll.state;
+                restored.offset.y = offset;
+                restored.store(&ctx, scroll.id);
+                ctx.request_repaint();
+            }
             self.scroll_id = Some(scroll.id);
             self.scroll_y = scroll.state.offset.y;
         });
