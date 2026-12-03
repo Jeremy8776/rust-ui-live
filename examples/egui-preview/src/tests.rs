@@ -25,6 +25,7 @@ fn headless_ui_pass_keeps_sample_state_through_live_edits_and_invalid_saves() {
         scroll_id: None,
         scroll_y: 0.0,
         restore_scroll: None,
+        capture: crate::capture::Capture::default(),
     };
     let draw = |preview: &mut Preview| {
         let mut output = context.run_ui(

@@ -53,12 +53,13 @@ Use the **actual** `state.revision` returned by inspection. The response contain
 | `revert` | Discard the preview and return to the current file |
 | `save` | Persist the preview after external-change checks |
 | `close` | Ask the development app to close, refusing an unsaved preview |
+| `frame` | Wait for the app's next captured frame; print it with a pixel diff against the previous one |
 
 All modifying commands require `--revision`. Rejected commands exit 1 with JSON diagnostics. Usage/connection failures exit 2. Manual saves and connected tools use the same core. [Protocol and persistence details](docs/PROTOCOL.md).
 
 ## Rust source versus presentation files
 
-Presentation values reload in the same process. `.rs` changes still compile: the Rust runner performs build/restart with failure recovery. Arbitrary host apps must supply their own state-restoration policy; the examples restore only sample input.
+Presentation values reload in the same process. `.rs` changes still compile: the Rust runner performs build/restart with failure recovery. An experimental `hotpatch` feature on the egui sample patches function bodies into the running process through Dioxus subsecond in about 1.3 s, with known limits; see [decision 0002](docs/decisions/0002-code-hotpatch-and-frame-verification.md). Arbitrary host apps must supply their own state-restoration policy; the examples restore only sample input.
 
 This is an integration library, not an automatic attachment tool for arbitrary installed binaries. [Add it to an application](docs/INTEGRATION.md).
 

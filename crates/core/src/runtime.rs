@@ -1,5 +1,7 @@
 use crate::{
     EditSession, Operation, Request, Response, SessionInfo, Snapshot,
+    frame::{Frame, FrameInfo, FrameMeta, unix_ms},
+    frames::FrameStore,
     protocol::{read_message, write_message},
 };
 use serde_json::Value;
@@ -10,7 +12,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -19,6 +21,7 @@ use std::{
 
 enum Command {
     Reload,
+    Frame(Box<(Frame, FrameMeta, u128)>),
     Stop,
 }
 
@@ -29,6 +32,9 @@ pub struct Runtime {
     commands: mpsc::Sender<Command>,
     worker: Option<thread::JoinHandle<()>>,
     close_requested: Arc<AtomicBool>,
+    capture_requested: Arc<AtomicBool>,
+    frame: Arc<Mutex<Option<FrameInfo>>>,
+    patches: Arc<AtomicU64>,
 }
 
 impl Runtime {
@@ -39,6 +45,14 @@ impl Runtime {
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
         let endpoint = manifest.map(Endpoint::new).transpose()?;
+        let mut frames = endpoint
+            .as_ref()
+            .map(|e| FrameStore::beside(&e.path))
+            .transpose()?;
+        let capture_requested = Arc::new(AtomicBool::new(false));
+        let capture = Arc::clone(&capture_requested);
+        let frame = Arc::new(Mutex::new(None));
+        let latest_frame = Arc::clone(&frame);
         let state = Arc::new(Mutex::new(session.snapshot()));
         let observation = Arc::new(Mutex::new(None));
         let published = Arc::clone(&state);
@@ -55,6 +69,14 @@ impl Runtime {
                         session.reload();
                         publish(&session, &published);
                         wake();
+                    }
+                    Ok(Command::Frame(pending)) => {
+                        let (image, meta, captured) = *pending;
+                        if let Some(store) = &mut frames
+                            && let Ok(info) = store.store(&image, meta, captured)
+                        {
+                            *latest_frame.lock().expect("frame lock") = Some(info);
+                        }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
@@ -79,6 +101,8 @@ impl Runtime {
                             &mut session,
                             &observed,
                             &closing,
+                            &capture,
+                            &latest_frame,
                         );
                         publish(&session, &published);
                         wake();
@@ -96,6 +120,9 @@ impl Runtime {
             commands,
             worker: Some(worker),
             close_requested,
+            capture_requested,
+            frame,
+            patches: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -111,6 +138,28 @@ impl Runtime {
     pub fn reload(&self) {
         let _ = self.commands.send(Command::Reload);
     }
+    /// True once per client capture request. The host then captures its next drawn frame.
+    pub fn take_capture_request(&self) -> bool {
+        self.capture_requested.swap(false, Ordering::Relaxed)
+    }
+    /// Store a captured frame. Encoding runs on the worker, not the UI thread.
+    /// Without a session manifest frames are discarded.
+    pub fn record_frame(&self, frame: Frame, meta: FrameMeta) {
+        let _ = self
+            .commands
+            .send(Command::Frame(Box::new((frame, meta, unix_ms()))));
+    }
+    /// Counter a code hot-patch handler increments. It lives in this crate, outside the patched
+    /// binary crate, so patched and original code read the same value.
+    pub fn patch_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.patches)
+    }
+    pub fn code_patches(&self) -> u64 {
+        self.patches.load(Ordering::Relaxed)
+    }
+    pub fn latest_frame(&self) -> Option<FrameInfo> {
+        self.frame.lock().expect("frame lock").clone()
+    }
 }
 
 fn publish(session: &EditSession, state: &Mutex<Snapshot>) {
@@ -123,6 +172,8 @@ fn dispatch(
     session: &mut EditSession,
     observation: &Mutex<Option<Value>>,
     closing: &AtomicBool,
+    capture: &AtomicBool,
+    frame: &Mutex<Option<FrameInfo>>,
 ) -> Result<Response, String> {
     let request: Request =
         serde_json::from_slice(&read_message(stream)?).map_err(|e| e.to_string())?;
@@ -136,6 +187,10 @@ fn dispatch(
     } else {
         match request.operation {
             Operation::Inspect | Operation::Describe => Ok(()),
+            Operation::Capture => {
+                capture.store(true, Ordering::Relaxed);
+                Ok(())
+            }
             Operation::Preview => request
                 .expected_revision
                 .ok_or_else(|| "expected_revision is required".to_owned())
@@ -165,6 +220,7 @@ fn dispatch(
         state: session.snapshot(),
         schema: describe.then(|| session.schema().clone()),
         observation: observation.lock().expect("observation lock").clone(),
+        frame: frame.lock().expect("frame lock").clone(),
     })
 }
 

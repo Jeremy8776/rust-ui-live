@@ -21,6 +21,8 @@ pub enum Operation {
     Undo,
     Revert,
     Close,
+    /// Ask the host to capture its next drawn frame; poll `frame.seq` for the result.
+    Capture,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -41,6 +43,9 @@ pub struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<Schema>,
     pub observation: Option<Value>,
+    /// Latest stored frame. Absent from hosts that do not capture frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<crate::FrameInfo>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

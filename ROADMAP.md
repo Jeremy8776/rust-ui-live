@@ -34,7 +34,9 @@ See [validation](docs/validation/2026-12-03-v01.md), [integration](docs/INTEGRAT
 - [ ] Trial the merged launcher combination after its source conflicts are resolved.
 - [ ] Physical-frame/screenshot evidence and independent focus qualification.
 - [ ] macOS, Linux and browser/Wasm validation.
-- [ ] Evaluate existing code hot-patching backends if build/restart is insufficient.
+- [x] Evaluate subsecond hot-patching on the egui sample: prototype and measurements in [decision 0002](docs/decisions/0002-code-hotpatch-and-frame-verification.md).
+- [x] App-captured frames with pixel diffs after each change (egui).
+- [ ] Runner mode driving `dx serve` with rebuild fallback; Windows `__chkstk` crash reported upstream; Iced capture.
 - [ ] Broader theme import/export, additional adapters and an optional visual editor.
 - [ ] Signed packaging and package publication, separately approved.
 

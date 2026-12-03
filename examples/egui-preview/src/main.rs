@@ -1,3 +1,5 @@
+mod capture;
+mod hotpatch;
 mod settings;
 
 mod watcher;
@@ -32,14 +34,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |context| {
             let file = LiveFile::new(cli.path.clone(), settings::schema(), settings::baseline())
                 .map_err(std::io::Error::other)?;
+            let watcher =
+                Watcher::start(file, context.egui_ctx.clone(), cli.watch, cli.session_path)
+                    .map_err(std::io::Error::other)?;
+            hotpatch::connect(context.egui_ctx.clone(), watcher.patch_counter());
             Ok(Box::new(Preview {
-                watcher: Watcher::start(
-                    file,
-                    context.egui_ctx.clone(),
-                    cli.watch,
-                    cli.session_path,
-                )
-                .map_err(std::io::Error::other)?,
+                watcher,
                 path: cli.path,
                 name: restored.name,
                 counter: restored.counter,
@@ -51,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 scroll_id: None,
                 scroll_y: restored.scroll_y,
                 restore_scroll: Some(restored.scroll_y),
+                capture: capture::Capture::default(),
             }))
         }),
     )
@@ -70,6 +71,7 @@ struct Preview {
     scroll_id: Option<egui::Id>,
     scroll_y: f32,
     restore_scroll: Option<f32>,
+    capture: capture::Capture,
 }
 
 impl eframe::App for Preview {
@@ -79,7 +81,7 @@ impl eframe::App for Preview {
         }
     }
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.show(root);
+        hotpatch::call2(Preview::show, self, root);
     }
 }
 
@@ -185,6 +187,7 @@ impl Preview {
             ui.add_space(16.0);
             ui.heading(document.values["heading"].as_str().expect("validated heading"));
             ui.label("Edit live.json in your usual editor and save.");
+            ui.small("Code marker 0");
             ui.separator();
             ui.label("Workspace name");
             ui.text_edit_singleline(&mut self.name);
@@ -218,6 +221,8 @@ impl Preview {
                 "quick_actions": self.quick_actions, "scroll_y": self.scroll_y }
         });
         self.watcher.observe(observation.clone());
+        self.capture
+            .after_draw(&ctx, &self.watcher, state.revision, state.accepted_revision);
         if let Some(status) = &self.status
             && !status.submit(observation)
         {

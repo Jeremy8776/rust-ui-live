@@ -31,4 +31,20 @@ impl Watcher {
     pub fn closing(&self) -> bool {
         self.0.close_requested()
     }
+    pub fn patch_counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+        self.0.patch_counter()
+    }
+    pub fn code_patches(&self) -> u64 {
+        self.0.code_patches()
+    }
+    pub fn take_capture_request(&self) -> bool {
+        self.0.take_capture_request()
+    }
+    pub fn record_frame(
+        &self,
+        frame: rust_ui_live_core::Frame,
+        meta: rust_ui_live_core::FrameMeta,
+    ) {
+        self.0.record_frame(frame, meta);
+    }
 }

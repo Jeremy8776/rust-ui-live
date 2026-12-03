@@ -14,6 +14,9 @@ fn run() -> Result<(), String> {
     if command == "dev" {
         return dev::run(args.collect());
     }
+    if command == "frame" {
+        return frame::run(args);
+    }
     let operation = match command.as_str() {
         "inspect" | "status" => Operation::Inspect,
         "describe" => Operation::Describe,
@@ -24,7 +27,7 @@ fn run() -> Result<(), String> {
         "close" => Operation::Close,
         "--help" | "-h" => {
             println!(
-                "Rust UI Live\n\nCommands: dev, inspect, describe, preview, undo, revert, save, close\n\nRun `rust-ui-live dev --help` for the native Rust source watcher.\n\n--session PATH   Local session manifest from a running app\n--revision N     Expected revision (required for edits)\n--set ID=VALUE   Preview property; repeat for an atomic batch\n\nExample: rust-ui-live preview --session .local/session.json --revision 1 --set sidebar_width=200\nAll editing responses are JSON. A rejected operation exits with code 1; usage/connection errors exit 2."
+                "Rust UI Live\n\nCommands: dev, frame, inspect, describe, preview, undo, revert, save, close\n\nRun `rust-ui-live dev --help` for the native Rust source watcher.\n\n--session PATH   Local session manifest from a running app\n--revision N     Expected revision (required for edits)\n--set ID=VALUE   Preview property; repeat for an atomic batch\n\nExample: rust-ui-live preview --session .local/session.json --revision 1 --set sidebar_width=200\nAll editing responses are JSON. A rejected operation exits with code 1; usage/connection errors exit 2."
             );
             return Ok(());
         }
@@ -77,3 +80,4 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 mod dev;
+mod frame;
