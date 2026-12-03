@@ -1,5 +1,7 @@
 # Existing tools and reuse assessment
 
+This was the initial source review. The current implementation reuses the GUI frameworks and parsers, adds the shared editing layer, and selects Cargo build/restart as its source-update backend. See [the working validation](validation/2026-12-03-v01.md). Optional theme and hot-patching comparisons remain future work.
+
 Source review: 3 December 2026. Scope: primary project documentation and repositories. None of these tools was installed, compiled, benchmarked or exercised as part of this review. Upstream claims require practical validation against chosen versions and the target app.
 
 ## What already exists
@@ -33,8 +35,8 @@ hot-lib-reloader is another existing cross-framework option. It rebuilds a dynam
 
 The reviewed sources cover important pieces. This review did not establish one ready-made product delivering all of the following across egui and Iced:
 
-- An agent-accessible loop for discovering supported properties, editing, verifying the rendered result, refining and undoing.
-- A common agent-accessible editing contract for explicitly registered appearance and application layout properties, with a manual editor optional.
+- An tool-accessible loop for discovering supported properties, editing, verifying the rendered result, refining and undoing.
+- A common tool-accessible editing contract for explicitly registered appearance and application layout properties, with a manual editor optional.
 - Reliable preview, save, revert, diagnostics and external-change handling.
 - Application-provided states shown with actual application widgets.
 - Explicit per-adapter capability and accepted-revision reporting.
@@ -53,6 +55,6 @@ Before building the runtime, write a decision record answering:
 5. Does Subsecond work with the target workspace arrangement, or would integration require a disruptive crate change?
 6. Is the remaining gap large enough to justify a separate project?
 
-Apply those questions to the [agent-driven workflow](AGENT-WORKFLOW.md), now the primary user requirement. A manual visual editor alone does not satisfy that workflow. Existing agents and inspection tools should be reused before implementing a new agent interface.
+Apply those questions to the [live editing workflow](LIVE-WORKFLOW.md), now the primary user requirement. A manual visual editor alone does not satisfy that workflow. Existing development tools and inspection tools should be reused before implementing a new development tool interface.
 
 Possible outcomes are an integration layer, focused upstream contributions, a standalone editor over reused components, or stopping because existing software meets the need. No existing engine or code has been copied into this repository.

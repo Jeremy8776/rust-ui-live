@@ -1,0 +1,236 @@
+use super::{Fixture, document, schema, text};
+use crate::{EditSession, Operation, Runtime, call};
+use serde_json::json;
+use std::fs;
+
+fn patch(spacing: u32) -> std::collections::BTreeMap<String, serde_json::Value> {
+    [("spacing".into(), json!(spacing))].into()
+}
+
+#[test]
+fn preview_refinement_undo_and_save_are_distinct_and_persist() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let original = fs::read(fixture.path()).unwrap();
+    let mut edit = EditSession::new(fixture.loader());
+    edit.preview(edit.snapshot().revision, patch(20)).unwrap();
+    assert_eq!(fs::read(fixture.path()).unwrap(), original);
+    assert!(edit.snapshot().dirty);
+    edit.preview(edit.snapshot().revision, patch(24)).unwrap();
+    edit.undo(edit.snapshot().revision).unwrap();
+    assert_eq!(edit.snapshot().document, document(20));
+    edit.save(edit.snapshot().revision).unwrap();
+    assert!(!edit.snapshot().dirty);
+    assert!(!edit.snapshot().can_undo);
+    assert_eq!(
+        EditSession::new(fixture.loader()).snapshot().document,
+        document(20)
+    );
+}
+
+#[test]
+fn stale_and_invalid_batches_cannot_change_preview_or_history() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let mut edit = EditSession::new(fixture.loader());
+    let revision = edit.snapshot().revision;
+    let invalid = [("spacing".into(), json!(20)), ("unknown".into(), json!(1))].into();
+    assert!(edit.preview(revision, invalid).is_err());
+    assert_eq!(edit.snapshot().revision, revision);
+    assert!(!edit.snapshot().can_undo);
+    edit.preview(revision, patch(20)).unwrap();
+    assert!(
+        edit.preview(revision, patch(22))
+            .unwrap_err()
+            .contains("Stale")
+    );
+    assert_eq!(edit.snapshot().document, document(20));
+}
+
+#[test]
+fn external_changes_block_save_and_undo_until_revert() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let mut edit = EditSession::new(fixture.loader());
+    edit.preview(edit.snapshot().revision, patch(20)).unwrap();
+    fixture.write(&text(30));
+    edit.poll();
+    assert!(edit.snapshot().conflict);
+    assert_eq!(edit.snapshot().document, document(20));
+    let revision = edit.snapshot().revision;
+    assert!(edit.save(revision).is_err());
+    assert!(edit.undo(revision).is_err());
+    assert_eq!(
+        schema().parse(&fs::read(fixture.path()).unwrap()).unwrap(),
+        document(30)
+    );
+    edit.revert(revision).unwrap();
+    assert_eq!(edit.snapshot().document, document(30));
+    assert!(!edit.snapshot().dirty);
+}
+
+#[test]
+fn preview_can_create_a_missing_settings_file_explicitly() {
+    let fixture = Fixture::new();
+    let mut edit = EditSession::new(fixture.loader());
+    edit.preview(edit.snapshot().revision, patch(20)).unwrap();
+    assert!(!fixture.path().exists());
+    edit.save(edit.snapshot().revision).unwrap();
+    assert_eq!(
+        schema().parse(&fs::read(fixture.path()).unwrap()).unwrap(),
+        document(20)
+    );
+}
+
+#[test]
+fn local_control_describes_edits_reports_observations_and_removes_its_manifest() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let manifest = fixture.0.join("session.json");
+    let runtime = Runtime::start(
+        EditSession::new(fixture.loader()),
+        true,
+        Some(manifest.clone()),
+        || {},
+    )
+    .unwrap();
+    let describe = call(&manifest, Operation::Describe, None, Default::default()).unwrap();
+    assert_eq!(describe.schema.unwrap().properties.len(), 2);
+    let first = describe.state.revision;
+    let preview = call(&manifest, Operation::Preview, Some(first), patch(20)).unwrap();
+    assert!(preview.ok && preview.state.dirty);
+    let stale = call(&manifest, Operation::Save, Some(first), Default::default()).unwrap();
+    assert!(!stale.ok);
+    let missing = call(&manifest, Operation::Save, None, Default::default()).unwrap();
+    assert!(!missing.ok);
+    runtime
+        .record_observation(json!({"revision":preview.state.revision,"kind":"test_observation"}));
+    let inspected = call(&manifest, Operation::Inspect, None, Default::default()).unwrap();
+    assert_eq!(
+        inspected.observation.unwrap()["revision"],
+        preview.state.revision
+    );
+    let saved = call(
+        &manifest,
+        Operation::Save,
+        Some(preview.state.revision),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(saved.ok && !saved.state.dirty);
+    drop(runtime);
+    assert!(!manifest.exists());
+}
+
+#[test]
+fn unauthenticated_control_does_not_return_application_state() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let manifest = fixture.0.join("session.json");
+    let runtime = Runtime::start(
+        EditSession::new(fixture.loader()),
+        true,
+        Some(manifest.clone()),
+        || {},
+    )
+    .unwrap();
+    let original = fs::read(&manifest).unwrap();
+    let mut info: crate::SessionInfo = serde_json::from_slice(&original).unwrap();
+    info.token = "incorrect".into();
+    fs::write(&manifest, serde_json::to_vec(&info).unwrap()).unwrap();
+    assert!(call(&manifest, Operation::Inspect, None, Default::default()).is_err());
+    fs::write(&manifest, original).unwrap();
+    drop(runtime);
+}
+
+#[test]
+fn invalid_external_save_advances_session_token_but_not_accepted_values() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let mut session = EditSession::new(fixture.loader());
+    let before = session.snapshot();
+    fixture.write("{");
+    session.poll();
+    assert!(session.snapshot().revision > before.revision);
+    assert_eq!(
+        session.snapshot().accepted_revision,
+        before.accepted_revision
+    );
+    assert_eq!(session.snapshot().document, before.document);
+}
+
+#[test]
+fn two_clients_cannot_both_apply_the_same_expected_revision() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let manifest = fixture.0.join("session.json");
+    let runtime = Runtime::start(
+        EditSession::new(fixture.loader()),
+        true,
+        Some(manifest.clone()),
+        || {},
+    )
+    .unwrap();
+    let revision = runtime.snapshot().revision;
+    let paths = [manifest.clone(), manifest.clone()];
+    let clients: Vec<_> = paths
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| {
+            std::thread::spawn(move || {
+                call(
+                    &path,
+                    Operation::Preview,
+                    Some(revision),
+                    patch(20 + index as u32),
+                )
+                .unwrap()
+                .ok
+            })
+        })
+        .collect();
+    let succeeded = clients
+        .into_iter()
+        .map(|client| client.join().unwrap())
+        .filter(|ok| *ok)
+        .count();
+    assert_eq!(succeeded, 1);
+    drop(runtime);
+}
+
+#[test]
+fn close_does_not_discard_an_unsaved_preview() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let mut session = EditSession::new(fixture.loader());
+    session
+        .preview(session.snapshot().revision, patch(20))
+        .unwrap();
+    assert!(session.ready_to_close(session.snapshot().revision).is_err());
+    session.revert(session.snapshot().revision).unwrap();
+    assert!(session.ready_to_close(session.snapshot().revision).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_replacement_preserves_the_old_file_and_cleans_its_staging_file() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let mut session = EditSession::new(fixture.loader());
+    session
+        .preview(session.snapshot().revision, patch(20))
+        .unwrap();
+    let original_permissions = fs::metadata(fixture.path()).unwrap().permissions();
+    let mut permissions = original_permissions.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(fixture.path(), permissions.clone()).unwrap();
+    let result = session.save(session.snapshot().revision);
+    fs::set_permissions(fixture.path(), original_permissions).unwrap();
+    assert!(result.is_err());
+    assert_eq!(
+        schema().parse(&fs::read(fixture.path()).unwrap()).unwrap(),
+        document(12)
+    );
+    assert!(session.snapshot().dirty);
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+}

@@ -1,0 +1,17 @@
+[package]
+name = "rust-ui-live-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+rust-ui-live-core = { path = "../../crates/core" }
+rust-ui-live-sample = { path = "../../crates/sample" }
+eframe = { version = "=0.36.2", default-features = false, features = ["glow", "default_fonts", "x11"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

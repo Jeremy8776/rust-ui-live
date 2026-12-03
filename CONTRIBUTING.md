@@ -1,6 +1,6 @@
 # Contributing
 
-The repository currently contains a roadmap and design documents. Read [the build plan](docs/BUILD-PLAN.md) and complete M0 before introducing implementation or dependencies.
+Read [the build plan](docs/BUILD-PLAN.md) and [decision 0001](docs/decisions/0001-small-file-driven-proof.md). The first slice is a framework-independent loader and native egui sample. Broader reuse experiments remain open.
 
 ## Working agreements
 
@@ -12,11 +12,12 @@ The repository currently contains a roadmap and design documents. Read [the buil
 - Test meaningful reload, validation, persistence and state-preservation failures. Do not add tests that only mirror setters.
 - Record actual toolkit versions, platform and commands with validation results.
 - Do not put user documents, local machine paths, credentials or unrelated source into the repository.
-- Select and record a code licence before accepting code contributions or publishing packages. Public visibility alone does not grant an open-source licence.
+- Original code uses the MIT licence. Preserve dependency licences and notices.
+- Public descriptions lead with normal editor saves. Automation is an optional client of the same editing path.
 
 ## Local verification
 
-For documentation changes, check relative links, milestone consistency and claims against linked primary sources. There is no Cargo project to test yet.
+For documentation changes, check relative links, milestone consistency and claims against linked primary sources. For implementation, target the affected package and record meaningful verification evidence.
 
 On the originating Windows machine, run one Cargo process at a time with targeted packages and `-j 8`. Avoid workspace-wide local builds and local CI. Other machines can use their own documented resource limits.
 

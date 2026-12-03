@@ -1,0 +1,16 @@
+[package]
+name = "rust-ui-live-iced"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "smol", "x11"] }
+rust-ui-live-core = { path = "../../crates/core" }
+rust-ui-live-sample = { path = "../../crates/sample" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

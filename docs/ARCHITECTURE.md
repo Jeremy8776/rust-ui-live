@@ -1,66 +1,30 @@
-# Proposed architecture
+# Architecture
 
-Status: design proposal, 3 December 2026. Package names and interfaces are provisional until M0. There is no implementation of the components described here.
-
-## Data-driven presentation inside the real app
-
-The application remains responsible for constructing its interface. It reads registered presentation values instead of embedding every editable value directly in Rust. Updating those values does not change executable code.
+The first version implements a shared loader, editing session, local runtime and CLI, with native egui and Iced examples. This is a host integration library rather than a replacement GUI framework.
 
 ```mermaid
 flowchart LR
-    Edit[Existing agent, optional editor later] -->|validated save| File[Presentation document]
-    File --> Core[Shared validation and reload core]
-    Core --> Egui[egui adapter]
-    Core --> Iced[Iced adapter]
-    Egui --> AppA[Real egui application]
-    Iced --> AppB[Real Iced application]
-    AppA -. accepted revision and diagnostics .-> Edit
-    AppB -. accepted revision and diagnostics .-> Edit
+    Editor[Normal editor] --> File[Presentation file]
+    CLI[Direct CLI] --> Runtime[Local runtime]
+    File --> Runtime
+    Runtime --> Values[Validated snapshot]
+    Values --> Egui[Real egui app]
+    Values --> Iced[Real Iced app]
+    Egui --> Observation[App layout or view report]
+    Iced --> Observation
+    Observation --> CLI
 ```
 
-M1 uses an existing agent's file tools, application diagnostics and existing inspection where compatible to close the loop. A structured feedback/control interface follows in M3. Transport discovery and a remote protocol are not prerequisites for the file-driven proof. See the [agent workflow](AGENT-WORKFLOW.md).
+- `rust-ui-live-core`: registry, document validation, last-valid file state, preview history, checked save, concurrency revisions, bounded protocol and worker runtime. No GUI types.
+- `rust-ui-live`: direct CLI client. It uses the private local manifest rather than driving the screen.
+- `rust-ui-live-sample`: example schema, baseline, argument parsing, sample-state restoration and optional status output. It is not a second theme store for host apps.
+- `rust-ui-live-demo`: egui mapping and native UI. Application state survives presentation changes.
+- `rust-ui-live-iced`: Iced mapping over the same core and data.
 
-## Boundaries
+File reads, validation, persistence and socket handling run on a worker. The UI reads a short-lived snapshot and reports which revision it used. Session revisions distinguish concurrency changes from accepted content revisions.
 
-| Component | Owns | Does not own |
-| --- | --- | --- |
-| Shared core | Document versioning, validation, revisions, loading, last valid snapshot and change events | Framework widget or renderer types |
-| Adapter | Mapping supported values to its framework; notifying its UI loop; capabilities and diagnostics | Business logic or application documents |
-| App registration | Editable property IDs, bounds, stable component IDs and fixture entry points | A second copy of the underlying widgets |
-| Agent controls | Property discovery, batched changes, revision checks, verification feedback, undo and explicit save | Model hosting, a new chat application or arbitrary source mutation |
-| Optional editor | Manual controls over the same exposed properties and editing contract | A separate copy of the state or persistence rules |
-| Optional build integration | Starting or reporting a supported external build/hot-patch workflow | Implementing a new compiler or promising compilation-free code changes |
+Ordinary editor saves persist directly to the development file. Direct preview commands are temporary until save. External edits invalidate stale requests and create conflicts when a preview is pending. [Persistence limits](PROTOCOL.md) are explicit.
 
-Proposed later packages are `rust-ui-live-core`, `rust-ui-live-egui`, `rust-ui-live-iced` and, if required, an agent bridge. A manual editor is optional. Create packages as needed, rather than adding empty crates now. Keep framework dependencies optional and out of the core.
+Rust source saves use a separate Cargo build/restart runner on Windows. No compiler, renderer or binary hot-patch engine is reimplemented. A failed build keeps the prior process. General host state remains the host's responsibility.
 
-## Document and property contract
-
-Decide how to reuse native-theme in M0 before freezing a parallel token schema. A small outer document may still be needed for application-specific layout properties and preview selection.
-
-The initial contract should include a schema version, typed values, stable property IDs and explicit units. Adapter capabilities must identify support, bounds and any lossy mapping. A property targeted at an app but unknown or unsupported by its registration rejects the whole candidate revision for that app. Keep its previous accepted revision and report the property; do not partially apply by default. Each app reports its own accepted revision, since another adapter may accept the same candidate.
-
-Use semantic roles for portable appearance values, with namespaced extensions for framework-specific behaviour. Do not assume a radius, font size or spacing value produces identical geometry in every toolkit. Font family and asset replacement can be deferred; start with a known bundled font and adjustable size.
-
-Layout exposure is explicit. A registered sidebar width can change live; arbitrary Rust control flow that creates a sidebar cannot be inferred or rewritten. Complex custom drawing needs its own integration.
-
-## Reload and state
-
-Read and parse outside the UI loop where practical. Treat file events as prompts to reload the complete document. Validate a candidate fully, then publish one immutable snapshot and request a framework redraw. On failure retain the prior snapshot and report the offending field or parse location.
-
-The adapter should apply changes on the framework's expected thread. Do not rebuild application state when presentation changes. Use stable widget IDs where required. Prove state preservation using text input, a counter and scroll state rather than assuming it follows from reload.
-
-Watching must cope with editor temporary files, rename replacement, bursts and deletions. Provide a manual reload path and a bounded polling fallback if notification support proves unreliable. In the examples, a missing or invalid initial file leaves an explicit bundled baseline visible with a diagnostic; do not create or overwrite the external file. Deleting a file after a successful load retains the last accepted revision and reports the absence. A later valid save recovers automatically. Distinguish these states from unsupported schema versions.
-
-## Preview, persistence and ownership
-
-M1 reads live presentation values from the file, using the declared bundled baseline when no valid initial document is available. Agent file edits persist to development configuration and can be reversed through a checkpoint or diff. M3 introduces separate preview overrides, which remain temporary until saved. Saving validates again, checks the original file hash/revision and uses atomic replacement appropriate to the OS. A concurrent external edit creates a conflict, not silent data loss. Undo affects editing history, not arbitrary application actions.
-
-Preview fixtures are registered by the application and use isolated sample state. Switching fixtures must not overwrite real documents or trigger real installation, purchase or network actions. State reset for a selected fixture is deliberate and separate from preserving state during an appearance edit.
-
-Normal builds must use the same resolved presentation data, whether bundled or loaded according to the app's existing policy. They do not include the developer editor, watcher or control endpoint by default. A normal launch must never depend on a development server.
-
-## Integration strategy and unresolved choices
-
-M1 uses file edits with existing inspection and observation where suitable. Introduce a new endpoint only when structured agent control needs it; prefer an upstream protocol if it meets the need. M3 requires expected-revision checks for batched edits and distinct accepted/rendered feedback. Any new control endpoint would be explicit, local-only by default and disabled in normal builds.
-
-The adapter contract must be exercised in Iced before being considered stable. M0 also decides dependency versions, licence compatibility and whether native-theme is used directly, through conversion, or only as a reference. Broader platform support, code hot-patching and generic layout composition each need their own evidence before becoming commitments.
+The initial reuse decision is in [decision 0001](decisions/0001-small-file-driven-proof.md). Existing theme/inspection/hot-patch projects remain candidates for deeper integrations. Current implementation evidence is in [validation](validation/2026-12-03-v01.md).
