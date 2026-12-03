@@ -2,7 +2,7 @@
 
 Updated 3 December 2026. All implementation milestones are unstarted. Dates below are deliberately omitted until the feasibility work gives us useful effort estimates.
 
-The outcome is a shorter edit-to-preview loop in existing Rust applications. Framework count is secondary to reliable live edits, saved results and truthful capability reporting.
+The primary outcome is an agent-driven loop: request a UI change and watch it appear in the running application. Framework count and a manual visual editor are secondary to that loop, reliable saving and truthful capability reporting. See the [agent workflow](docs/AGENT-WORKFLOW.md).
 
 ## GitHub work queue
 
@@ -11,7 +11,7 @@ The outcome is a shorter edit-to-preview loop in existing Rust applications. Fra
 | [M0](https://github.com/Jeremy8776/rust-ui-live/milestone/1) | [#1: Reuse and scope decision](https://github.com/Jeremy8776/rust-ui-live/issues/1) |
 | [M1](https://github.com/Jeremy8776/rust-ui-live/milestone/2) | [#2: Shared loader](https://github.com/Jeremy8776/rust-ui-live/issues/2), [#3: egui proof](https://github.com/Jeremy8776/rust-ui-live/issues/3) |
 | [M2](https://github.com/Jeremy8776/rust-ui-live/milestone/3) | [#4: Iced and adapter contract](https://github.com/Jeremy8776/rust-ui-live/issues/4) |
-| [M3](https://github.com/Jeremy8776/rust-ui-live/milestone/4) | [#5: Editor and persistence](https://github.com/Jeremy8776/rust-ui-live/issues/5) |
+| [M3](https://github.com/Jeremy8776/rust-ui-live/milestone/4) | [#5: Agent controls and persistence](https://github.com/Jeremy8776/rust-ui-live/issues/5) |
 | [M4](https://github.com/Jeremy8776/rust-ui-live/milestone/5) | [#6: Existing-app pilot](https://github.com/Jeremy8776/rust-ui-live/issues/6) |
 
 Issues carry the working acceptance checklist. Update this roadmap when scope or milestone gates change.
@@ -22,6 +22,7 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 
 - [ ] Evaluate native-theme as the shared theme model or an import/export boundary.
 - [ ] Evaluate egui's existing inspection protocol and egui-thematic before writing equivalents.
+- [ ] Assess the complete agent loop: property discovery, update, rendered verification, undo and persistence. Record which parts existing tools cover.
 - [ ] Assess Subsecond and Iced's existing hot-reload path for Rust-code edits.
 - [ ] Record exact versions, licences, platform prerequisites and workspace restrictions.
 - [ ] Decide whether to integrate, contribute upstream, build only the missing workflow, or stop.
@@ -29,15 +30,16 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 
 **Exit gate:** a short decision record with a feature-gap table, evidence and a bounded first slice. Documentation claims are not successful local runs. If an existing project meets the whole need, prefer an integration guide or contribution over a duplicate tool.
 
-## M1: File-driven egui proof
+## M1: Agent-driven egui proof
 
 **Depends on:** M0.
 
 - [ ] Implement only the shared data, validation and reload behaviour needed for a small example.
 - [ ] Expose a few appearance and layout properties in a native egui settings screen.
+- [ ] Have an existing agent make an initial change, a relative refinement and an undo through the file-based workflow, and verify the visible result.
 - [ ] Keep the last valid configuration after invalid or incomplete saves.
 - [ ] Preserve application state, focus where feasible, and stable widget identities.
-- [ ] Record edit-to-visible timing and verify no Rust compilation or app restart occurs for supported data edits.
+- [ ] Record prompt-to-result and edit-to-visible timing separately; verify no Rust compilation or app restart occurs for supported data edits.
 
 **Exit gate:** a repeatable Windows demo, commands, exact dependency versions and a results record. Desired warm edit latency is p95 below 250 ms over 30 edits on a named machine; this is a target, not a measured claim. Show any missed target honestly.
 
@@ -46,24 +48,26 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 **Depends on:** M1.
 
 - [ ] Add an Iced example using the same presentation document and validation rules.
+- [ ] Repeat the agent's initial request, relative refinement, undo and rendered verification session in Iced.
 - [ ] Reuse the core without importing egui types into it.
 - [ ] Declare unsupported properties and framework-specific extensions explicitly.
-- [ ] Run shared reload scenarios, rejection/recovery and restoration of valid saved values after a fresh launch against both adapters. Editor save/conflict handling remains M3.
+- [ ] Run shared reload scenarios, rejection/recovery and restoration of valid saved values after a fresh launch against both adapters. Agent-managed preview/save/conflict handling remains M3.
 
 **Exit gate:** the same saved edit updates both real examples with no Rust compile for supported fields. No promise of pixel-identical rendering. Document differences and integration effort.
 
-## M3: Shared editing and save workflow
+## M3: Agent controls and save workflow
 
-**Depends on:** M2. A larger editor waits until two adapters have proven the boundary.
+**Depends on:** M2. A manual visual editor is optional and can follow later.
 
-- [ ] Add a small native editor for exposed properties, with type-aware controls and diagnostics.
+- [ ] Expose typed agent controls for discovery, inspection, batched edits and diagnostics, reusing existing protocols where practical.
+- [ ] Reject stale expected revisions; distinguish accepted updates from verified rendered results.
 - [ ] Separate temporary preview, apply, save, revert and undo.
 - [ ] Save through validated atomic replacement and detect external edits before overwriting them.
 - [ ] Surface which connected or watched application accepted each document revision.
 - [ ] Select application-provided loading, empty, populated and error fixtures.
 - [ ] Reuse existing inspection capabilities where suitable; add only missing metadata.
 
-**Exit gate:** a saved design survives a fresh launch; preview and save errors are visible; concurrent changes produce an explicit conflict. The editor never needs to simulate a different framework's widgets.
+**Exit gate:** the agent can inspect, edit, verify, refine, undo and save on both examples. A saved design survives a fresh launch; preview and save errors are visible; concurrent changes produce an explicit conflict. Any manual editor uses the same contract and does not simulate a different framework's widgets.
 
 ## M4: Existing-app pilot and alpha
 
@@ -84,7 +88,7 @@ Issues carry the working acceptance checklist. Update this roadmap when scope or
 - Other adapters selected by demand and demonstrated maintainability: GPUI, GTK, Floem, Dioxus or others.
 - Optional orchestration of existing Rust hot-patching tools.
 - Richer layout composition, widget picking and source navigation where adapters can support them.
-- Optional editor and agent integrations through a documented protocol.
+- Optional manual visual editor, plus additional editor and agent-client integrations over the proven contract.
 - macOS, Linux and browser/Wasm validation, each reported separately from Windows.
 
 ## Explicitly outside the first release

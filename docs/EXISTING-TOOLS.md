@@ -33,7 +33,8 @@ hot-lib-reloader is another existing cross-framework option. It rebuilds a dynam
 
 The reviewed sources cover important pieces. This review did not establish one ready-made product delivering all of the following across egui and Iced:
 
-- A common editor for explicitly registered appearance and application layout properties.
+- An agent-accessible loop for discovering supported properties, editing, verifying the rendered result, refining and undoing.
+- A common agent-accessible editing contract for explicitly registered appearance and application layout properties, with a manual editor optional.
 - Reliable preview, save, revert, diagnostics and external-change handling.
 - Application-provided states shown with actual application widgets.
 - Explicit per-adapter capability and accepted-revision reporting.
@@ -51,5 +52,7 @@ Before building the runtime, write a decision record answering:
 4. What does Iced already expose for inspection, live editing and code reload?
 5. Does Subsecond work with the target workspace arrangement, or would integration require a disruptive crate change?
 6. Is the remaining gap large enough to justify a separate project?
+
+Apply those questions to the [agent-driven workflow](AGENT-WORKFLOW.md), now the primary user requirement. A manual visual editor alone does not satisfy that workflow. Existing agents and inspection tools should be reused before implementing a new agent interface.
 
 Possible outcomes are an integration layer, focused upstream contributions, a standalone editor over reused components, or stopping because existing software meets the need. No existing engine or code has been copied into this repository.

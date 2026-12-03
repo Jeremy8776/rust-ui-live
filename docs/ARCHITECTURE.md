@@ -8,7 +8,7 @@ The application remains responsible for constructing its interface. It reads reg
 
 ```mermaid
 flowchart LR
-    Edit[Text editor initially, visual editor later] -->|validated save| File[Presentation document]
+    Edit[Existing agent, optional editor later] -->|validated save| File[Presentation document]
     File --> Core[Shared validation and reload core]
     Core --> Egui[egui adapter]
     Core --> Iced[Iced adapter]
@@ -18,7 +18,7 @@ flowchart LR
     AppB -. accepted revision and diagnostics .-> Edit
 ```
 
-The feedback arrows are a later editor requirement. M1 only needs local diagnostics in the example. Transport discovery and a remote protocol are not prerequisites for the file-driven proof.
+M1 uses an existing agent's file tools, application diagnostics and existing inspection where compatible to close the loop. A structured feedback/control interface follows in M3. Transport discovery and a remote protocol are not prerequisites for the file-driven proof. See the [agent workflow](AGENT-WORKFLOW.md).
 
 ## Boundaries
 
@@ -27,10 +27,11 @@ The feedback arrows are a later editor requirement. M1 only needs local diagnost
 | Shared core | Document versioning, validation, revisions, loading, last valid snapshot and change events | Framework widget or renderer types |
 | Adapter | Mapping supported values to its framework; notifying its UI loop; capabilities and diagnostics | Business logic or application documents |
 | App registration | Editable property IDs, bounds, stable component IDs and fixture entry points | A second copy of the underlying widgets |
-| Editor | Controls for exposed properties, preview history, explicit save and conflict handling | Unrestricted Rust execution or arbitrary source mutation |
+| Agent controls | Property discovery, batched changes, revision checks, verification feedback, undo and explicit save | Model hosting, a new chat application or arbitrary source mutation |
+| Optional editor | Manual controls over the same exposed properties and editing contract | A separate copy of the state or persistence rules |
 | Optional build integration | Starting or reporting a supported external build/hot-patch workflow | Implementing a new compiler or promising compilation-free code changes |
 
-Proposed later packages are `rust-ui-live-core`, `rust-ui-live-egui`, `rust-ui-live-iced` and `rust-ui-live-editor`. Create them as needed, rather than adding empty crates now. Keep framework dependencies optional and out of the core.
+Proposed later packages are `rust-ui-live-core`, `rust-ui-live-egui`, `rust-ui-live-iced` and, if required, an agent bridge. A manual editor is optional. Create packages as needed, rather than adding empty crates now. Keep framework dependencies optional and out of the core.
 
 ## Document and property contract
 
@@ -52,7 +53,7 @@ Watching must cope with editor temporary files, rename replacement, bursts and d
 
 ## Preview, persistence and ownership
 
-M1 reads live presentation values from the file, using the declared bundled baseline when no valid initial document is available. M3 introduces editor preview overrides, which remain temporary until saved. Saving validates again, checks the original file hash/revision and uses atomic replacement appropriate to the OS. A concurrent external edit creates a conflict, not silent data loss. Undo affects editing history, not arbitrary application actions.
+M1 reads live presentation values from the file, using the declared bundled baseline when no valid initial document is available. Agent file edits persist to development configuration and can be reversed through a checkpoint or diff. M3 introduces separate preview overrides, which remain temporary until saved. Saving validates again, checks the original file hash/revision and uses atomic replacement appropriate to the OS. A concurrent external edit creates a conflict, not silent data loss. Undo affects editing history, not arbitrary application actions.
 
 Preview fixtures are registered by the application and use isolated sample state. Switching fixtures must not overwrite real documents or trigger real installation, purchase or network actions. State reset for a selected fixture is deliberate and separate from preserving state during an appearance edit.
 
@@ -60,6 +61,6 @@ Normal builds must use the same resolved presentation data, whether bundled or l
 
 ## Integration strategy and unresolved choices
 
-M1 can work entirely through files. Only introduce an endpoint when the editor requires richer inspection or acknowledgement; prefer an upstream protocol if it meets the need. Any new control endpoint would be explicit, local-only by default and disabled in normal builds.
+M1 uses file edits with existing inspection and observation where suitable. Introduce a new endpoint only when structured agent control needs it; prefer an upstream protocol if it meets the need. M3 requires expected-revision checks for batched edits and distinct accepted/rendered feedback. Any new control endpoint would be explicit, local-only by default and disabled in normal builds.
 
 The adapter contract must be exercised in Iced before being considered stable. M0 also decides dependency versions, licence compatibility and whether native-theme is used directly, through conversion, or only as a reference. Broader platform support, code hot-patching and generic layout composition each need their own evidence before becoming commitments.
