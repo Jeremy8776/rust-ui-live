@@ -3,6 +3,7 @@ use std::{ffi::OsString, path::PathBuf};
 pub struct Options {
     pub manifest: PathBuf,
     pub package: String,
+    pub features: Option<String>,
     pub binary: String,
     pub watch: Vec<PathBuf>,
     pub run_dir: PathBuf,
@@ -17,7 +18,7 @@ impl Options {
     pub fn parse(args: Vec<String>) -> Result<Option<Self>, String> {
         if args.iter().any(|a| a == "--help" || a == "-h") {
             println!(
-                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--watch PATH] [--run-dir PATH] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement (default 15000). Hot-patching is opt-in, currently qualified only for the Windows egui sample. Unsupported, rejected or failed patches fall back to native rebuilds for the rest of the run. Types/signatures and library edits skip patching. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local and .worktrees.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
+                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--features FEATURES] [--watch PATH] [--run-dir PATH] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement (default 15000). Hot-patching is opt-in, currently qualified only for the Windows egui sample. Unsupported, rejected or failed patches fall back to native rebuilds for the rest of the run. Types/signatures and library edits skip patching. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local and .worktrees.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
             );
             return Ok(None);
         }
@@ -27,6 +28,7 @@ impl Options {
         let mut patch_timeout_ms = 15_000;
         let mut manifest = PathBuf::from("Cargo.toml");
         let mut package = None;
+        let mut features = None;
         let mut binary = None;
         let mut watch = Vec::new();
         let mut run_dir = None;
@@ -57,6 +59,7 @@ impl Options {
                 }
                 "--manifest-path" => manifest = PathBuf::from(value),
                 "--package" => package = Some(value),
+                "--features" => features = Some(value),
                 "--bin" => binary = Some(value),
                 "--watch" => watch.push(PathBuf::from(value)),
                 "--run-dir" => run_dir = Some(PathBuf::from(value)),
@@ -149,6 +152,7 @@ impl Options {
         Ok(Some(Self {
             manifest,
             package,
+            features,
             binary,
             watch,
             run_dir,
@@ -167,8 +171,9 @@ impl Options {
                 // Replace with native paths, preserving Unicode and spaces without shell quoting.
                 let mut result = OsString::new();
                 let mut remaining = arg.as_str();
+                let mut follows_path = false;
                 while let Some(start) = remaining.find('{') {
-                    result.push(&remaining[..start]);
+                    append_literal(&mut result, &remaining[..start], follows_path);
                     remaining = &remaining[start..];
                     let (key, path) = if remaining.starts_with("{session}") {
                         ("{session}", self.run_dir.join("session.json"))
@@ -178,15 +183,67 @@ impl Options {
                         ("{run}", self.run_dir.clone())
                     } else {
                         result.push("{");
+                        follows_path = false;
                         remaining = &remaining[1..];
                         continue;
                     };
                     result.push(path);
+                    follows_path = true;
                     remaining = &remaining[key.len()..];
                 }
-                result.push(remaining);
+                append_literal(&mut result, remaining, follows_path);
                 result
             })
             .collect()
+    }
+}
+
+fn append_literal(result: &mut OsString, literal: &str, follows_path: bool) {
+    // Windows canonical paths use the verbatim prefix. That prefix disables OS
+    // slash normalisation, so a suffix such as {run}/live.json must use backslashes.
+    // Normalise only a joined path suffix; leave unrelated arguments and URL prefixes alone.
+    if cfg!(windows) && follows_path && literal.starts_with(['/', '\\']) {
+        result.push(literal.replace('/', "\\"));
+    } else {
+        result.push(literal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_run_path_with_appended_suffix_is_readable() {
+        let dir = std::env::temp_dir().join(format!("rust-ui-live-path-{} ü", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested/live.json"), b"live settings").unwrap();
+        let canonical = dir.canonicalize().unwrap();
+        let options = Options {
+            manifest: canonical.join("Cargo.toml"),
+            package: "fixture".into(),
+            features: None,
+            binary: "fixture".into(),
+            watch: vec![],
+            run_dir: canonical.clone(),
+            args: vec![
+                "--config".into(),
+                "{run}/nested/live.json".into(),
+                "{session}".into(),
+                "literal/http://unchanged".into(),
+            ],
+            sample: false,
+            hotpatch: false,
+            dx: "dx".into(),
+            patch_timeout: std::time::Duration::from_secs(1),
+        };
+        let args = options.app_args();
+        let read = std::fs::read(PathBuf::from(&args[1]));
+        std::fs::remove_file(dir.join("nested/live.json")).unwrap();
+        std::fs::remove_dir(dir.join("nested")).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(read.unwrap(), b"live settings");
+        assert_eq!(args[2], canonical.join("session.json").into_os_string());
+        assert_eq!(args[3], "literal/http://unchanged");
     }
 }

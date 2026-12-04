@@ -1,5 +1,7 @@
 # ArtCraft Launcher preview trial
 
+For source edits in the actual desktop application, use the [native development entry point](NATIVE.md). The wrapper below is an isolated presentation experiment and cannot validate installed-app statuses or the normal app-start workflow.
+
 This wrapper hosts the launcher's actual `LauncherUi`, fonts, theme tokens and widgets. Its in-memory backend discards every command. It does not discover installed apps, update them, save launcher preferences or replace an installed executable. The preview catalogue is the launcher's signed build-time catalogue.
 
 The trial defines six explicit properties: native viewport width/height, existing theme choice, text scale, grid/table view and compact density. It retains one `LauncherUi` across presentation changes. It is a development integration, not automatic attachment to a running launcher.

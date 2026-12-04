@@ -11,7 +11,12 @@ impl Preview {
         let path = self.options.run_dir.join("build.log");
         let log = File::create(&path).map_err(|e| e.to_string())?;
         println!("Building {} with Cargo (-j 8)...", self.options.package);
-        let status = Command::new("cargo")
+        let mut command = Command::new("cargo");
+        command.arg("build");
+        if let Some(features) = &self.options.features {
+            command.arg("--features").arg(features);
+        }
+        let status = command
             .current_dir(
                 self.options
                     .manifest
@@ -19,7 +24,6 @@ impl Preview {
                     .ok_or("Manifest has no parent")?,
             )
             .args([
-                "build",
                 "--locked",
                 "-j",
                 "8",

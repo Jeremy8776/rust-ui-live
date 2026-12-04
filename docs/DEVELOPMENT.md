@@ -22,7 +22,19 @@ cargo build -p rust-ui-live --example dev_smoke --locked -j 8
 ./target/debug/examples/dev_smoke
 ```
 
-This check uses a CPU-only host to exercise unsupported adapter fallback, initial build errors, startup recovery, dirty-preview protection, restored state, failed-build retention and shutdown. It creates isolated files under `.local`. It does not replace the native GUI integration check below. CI runs the relevant targeted tests, formatting, lint and lifecycle check; [validation records](validation/2026-12-03-ordered-fallbacks.md) distinguish local runs from CI.
+This check uses a CPU-only host to exercise unsupported adapter fallback, initial build errors, explicitly selected Cargo features across rebuilds, startup recovery, dirty-preview protection, restored state, failed-build retention and shutdown. It creates isolated files under `.local`. It does not replace the native GUI integration check below. CI runs the relevant targeted tests, formatting, lint and lifecycle check; [validation records](validation/2026-12-03-ordered-fallbacks.md) distinguish local runs from CI.
+
+## Existing application development builds
+
+An existing executable does not automatically identify its checkout or provide a live session. Integrate the runtime into the application's normal development entry point, retain its real UI and backend, and honour the runner's Close request. The application owns saving and restoring its state. A separate preview stage is optional.
+
+Pass development-only Cargo features with `dev --features FEATURE_LIST`; the runner preserves them during rebuilds and includes them in an eligible patch build. For example:
+
+```sh
+./target/debug/rust-ui-live dev --manifest-path path/to/app/Cargo.toml --package my-app --features live-ui -- --live-session {session}
+```
+
+Here `--live-session` is an example of an argument implemented by the host, not a flag supplied automatically to arbitrary applications. A development build can bootstrap this command when opened, then register its supervised child with the supplied session path. That integration still needs qualification for each host. Code changes in unqualified hosts use the rebuild/restart path and still compile.
 
 ## Optional native GUI integration check
 
