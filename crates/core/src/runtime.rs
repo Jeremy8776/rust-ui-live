@@ -19,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Whole-request read budget, and the write timeout, for one client on the worker.
+const REQUEST_BUDGET: Duration = Duration::from_millis(250);
+
 enum Command {
     Reload,
     Frame(Box<(Frame, FrameMeta, u128)>),
@@ -93,8 +96,13 @@ impl Runtime {
                         let Ok((mut stream, _)) = endpoint.listener.accept() else {
                             break;
                         };
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+                        // Windows and BSD accepted sockets inherit the listener's non-blocking
+                        // mode. Timeouts need a blocking stream; without this, a request whose
+                        // bytes arrive just after the accept is silently dropped.
+                        if stream.set_nonblocking(false).is_err() {
+                            continue;
+                        }
+                        let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
                         let response = dispatch(
                             &mut stream,
                             &endpoint.info.token,
@@ -175,8 +183,8 @@ fn dispatch(
     capture: &AtomicBool,
     frame: &Mutex<Option<FrameInfo>>,
 ) -> Result<Response, String> {
-    let request: Request =
-        serde_json::from_slice(&read_message(stream)?).map_err(|e| e.to_string())?;
+    let request: Request = serde_json::from_slice(&read_message(stream, REQUEST_BUDGET)?)
+        .map_err(|e| e.to_string())?;
     if request.token != token {
         return Err("Invalid session token".into());
     }

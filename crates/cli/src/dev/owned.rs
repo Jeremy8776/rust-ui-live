@@ -24,6 +24,20 @@ impl Identity {
     pub fn alive(self) -> bool {
         Self::get(self.pid).is_some_and(|p| p.start == self.start)
     }
+    /// `PID START` for a lock file. The start time tells a recycled PID from the owner.
+    pub fn stamp(self) -> String {
+        format!("{} {}\n", self.pid, self.start)
+    }
+}
+
+/// Whether the process that wrote a lock stamp still runs. `None` if the text names no PID.
+/// A stamp without a readable start time (older lock format) matches any live process
+/// with that PID, which errs towards refusing a takeover.
+pub fn stamp_owner_alive(stamp: &str) -> Option<bool> {
+    let mut parts = stamp.split_whitespace();
+    let pid = parts.next()?.parse().ok()?;
+    let start = parts.next().and_then(|s| s.parse::<u64>().ok());
+    Some(Identity::get(pid).is_some_and(|p| start.is_none_or(|s| s == p.start)))
 }
 
 pub enum App {
