@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     net::{SocketAddr, TcpStream},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(crate) const MESSAGE_LIMIT: u64 = 256 * 1024;
@@ -71,9 +71,6 @@ pub fn call(
     let mut stream = TcpStream::connect_timeout(&info.address, Duration::from_secs(2))
         .map_err(|e| format!("Cannot connect to local session: {e}"))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .map_err(|e| e.to_string())?;
-    stream
         .set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| e.to_string())?;
     write_message(
@@ -85,18 +82,43 @@ pub fn call(
             changes,
         },
     )?;
-    serde_json::from_slice(&read_message(&mut stream)?).map_err(|e| e.to_string())
+    serde_json::from_slice(&read_message(&mut stream, Duration::from_secs(2))?)
+        .map_err(|e| e.to_string())
 }
 
-pub(crate) fn read_message(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+/// Reads one newline-terminated message within `budget`.
+///
+/// The budget covers the whole message, not each read, so a slow or silent peer cannot hold
+/// the single runtime worker. The stream must be blocking: a non-blocking socket ignores
+/// read timeouts and would drop any request whose bytes have not all arrived yet.
+pub(crate) fn read_message(stream: &mut TcpStream, budget: Duration) -> Result<Vec<u8>, String> {
+    let deadline = Instant::now() + budget;
     let mut bytes = vec![];
-    BufReader::new(stream.take(MESSAGE_LIMIT + 1))
-        .read_until(b'\n', &mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MESSAGE_LIMIT || !bytes.ends_with(b"\n") {
-        return Err("Message is too large or missing its newline".into());
+    let mut chunk = [0; 8192];
+    while bytes.len() as u64 <= MESSAGE_LIMIT {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("Message did not arrive in time".into());
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|e| e.to_string())?;
+        let read = match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        if let Some(end) = chunk[..read].iter().position(|byte| *byte == b'\n') {
+            bytes.extend_from_slice(&chunk[..=end]);
+            if bytes.len() as u64 > MESSAGE_LIMIT {
+                break;
+            }
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(&chunk[..read]);
     }
-    Ok(bytes)
+    Err("Message is too large or missing its newline".into())
 }
 
 pub(crate) fn write_message(stream: &mut TcpStream, value: &impl Serialize) -> Result<(), String> {

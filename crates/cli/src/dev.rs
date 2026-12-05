@@ -1,6 +1,7 @@
 //! Ordered updates: host data reload, acknowledged code patch, rebuild/restart, recovery.
 mod events;
 mod hotpatch;
+mod lock;
 mod options;
 mod owned;
 mod policy;
@@ -83,6 +84,19 @@ fn recover(preview: &mut Preview) -> Result<(), String> {
     }
 }
 
+/// Reports a failed source read once per run of failures; the loop then retries each tick.
+fn watch_retry(preview: &Preview, failed: &mut bool, error: &str) -> Result<(), String> {
+    if !std::mem::replace(failed, true) {
+        event(
+            preview,
+            "watch",
+            "retrying",
+            &format!("Could not read the watched sources ({error}); retrying"),
+        )?;
+    }
+    Ok(())
+}
+
 fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
     let mut previous = watch::snapshot(&preview.options.watch)?;
     let mut sources = policy::read(previous.keys().cloned())?;
@@ -136,6 +150,7 @@ fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
         false
     };
     let mut recovered_crash = false;
+    let mut watch_failed = false;
     loop {
         if stop.load(Ordering::Relaxed) || preview.options.run_dir.join("stop").exists() {
             break;
@@ -172,41 +187,66 @@ fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
                 pending = build(preview)?;
             }
         }
-        let current = watch::snapshot(&preview.options.watch)?;
-        if current != previous {
-            thread::sleep(Duration::from_millis(300));
-            previous = watch::snapshot(&preview.options.watch)?;
-            let next = policy::read(previous.keys().cloned())?;
-            if policy::changes(&sources, &next).is_empty() {
+        let watch_root = &preview.options.watch;
+        let current = match watch::snapshot(watch_root) {
+            Ok(current) => current,
+            Err(error) => {
+                watch_retry(preview, &mut watch_failed, &error)?;
                 continue;
             }
-            recovered_crash = false;
-            let patched = if let Some(session) = &mut hot {
-                match session.update(&preview.options, &sources, &next, stop) {
-                    Ok(()) => {
-                        event(
-                            preview,
-                            "hotpatch",
-                            "applied",
-                            "A newer code-patch frame was captured in the same process",
-                        )?;
-                        true
-                    }
-                    Err(error) => {
-                        disable_patch(preview, &mut hot, &error)?;
-                        false
-                    }
-                }
-            } else {
-                false
-            };
-            sources = next;
-            if !patched
-                && !stop.load(Ordering::Relaxed)
-                && !preview.options.run_dir.join("stop").exists()
-            {
-                pending = build(preview)?;
+        };
+        if current == previous {
+            watch_failed = false;
+            continue;
+        }
+        thread::sleep(Duration::from_millis(300));
+        // A file can vanish or be locked between the listing and the read: a branch
+        // switch, an editor's replace-on-save, a Windows sharing violation. `previous`
+        // stays unchanged on failure, so the next tick sees the difference again.
+        let settled = watch::snapshot(watch_root).and_then(|stamp| {
+            let next = policy::read(stamp.keys().cloned())?;
+            Ok((stamp, next))
+        });
+        let next = match settled {
+            Ok((stamp, next)) => {
+                previous = stamp;
+                next
             }
+            Err(error) => {
+                watch_retry(preview, &mut watch_failed, &error)?;
+                continue;
+            }
+        };
+        watch_failed = false;
+        if policy::changes(&sources, &next).is_empty() {
+            continue;
+        }
+        recovered_crash = false;
+        let patched = if let Some(session) = &mut hot {
+            match session.update(&preview.options, &sources, &next, stop) {
+                Ok(()) => {
+                    event(
+                        preview,
+                        "hotpatch",
+                        "applied",
+                        "A newer code-patch frame was captured in the same process",
+                    )?;
+                    true
+                }
+                Err(error) => {
+                    disable_patch(preview, &mut hot, &error)?;
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        sources = next;
+        if !patched
+            && !stop.load(Ordering::Relaxed)
+            && !preview.options.run_dir.join("stop").exists()
+        {
+            pending = build(preview)?;
         }
     }
     // Stop compiler ownership before Preview::shutdown handles dirty/clean app closure.
