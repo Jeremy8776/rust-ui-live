@@ -30,16 +30,7 @@ impl Preview {
     pub fn new(mut options: Options) -> Result<Self, String> {
         fs::create_dir_all(&options.run_dir).map_err(|e| e.to_string())?;
         options.run_dir = options.run_dir.canonicalize().map_err(|e| e.to_string())?;
-        if options.run_dir.join("session.json").exists() || options.run_dir.join("stop").exists() {
-            return Err("Run directory contains a session or stop file; use a fresh directory or finish that session first".into());
-        }
-        let lock = format!("{} {:?}\n", std::process::id(), SystemTime::now()).into_bytes();
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(options.run_dir.join("runner.lock"))
-            .map_err(|e| format!("Run directory already owned, or inaccessible: {e}"))?;
-        file.write_all(&lock).map_err(|e| e.to_string())?;
+        let lock = super::lock::acquire(&options.run_dir)?;
         let result = Self {
             options,
             lock,

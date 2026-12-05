@@ -123,6 +123,37 @@ fn local_control_describes_edits_reports_observations_and_removes_its_manifest()
 }
 
 #[test]
+fn a_request_written_after_the_connection_is_accepted_still_gets_a_response() {
+    use std::io::{Read, Write};
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let manifest = fixture.0.join("session.json");
+    let runtime = Runtime::start(
+        EditSession::new(fixture.loader()),
+        true,
+        Some(manifest.clone()),
+        || {},
+    )
+    .unwrap();
+    let info: crate::SessionInfo = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let mut stream = std::net::TcpStream::connect(info.address).unwrap();
+    // Longer than a worker tick, so the worker accepts before any bytes exist.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let request = json!({"token": info.token, "operation": "inspect", "expected_revision": null});
+    stream.write_all(format!("{request}\n").as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.contains("\"ok\":true"), "{response}");
+
+    // A silent client is dropped within the request budget and does not stall later clients.
+    let silent = std::net::TcpStream::connect(info.address).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(call(&manifest, Operation::Inspect, None, Default::default()).is_ok());
+    drop(silent);
+    drop(runtime);
+}
+
+#[test]
 fn unauthenticated_control_does_not_return_application_state() {
     let fixture = Fixture::new();
     fixture.write(&text(12));
