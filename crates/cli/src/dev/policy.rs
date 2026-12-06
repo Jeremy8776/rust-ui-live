@@ -1,10 +1,6 @@
 //! Conservative eligibility checks. This is not a proof of arbitrary Rust patch safety.
 use quote::ToTokens;
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 use syn::visit_mut::{self, VisitMut};
 
 pub type Sources = BTreeMap<PathBuf, Vec<u8>>;
@@ -30,19 +26,23 @@ pub fn changes(before: &Sources, after: &Sources) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The changed files, if every change is a body-only edit inside one of the qualified
+/// source `roots`.
 pub fn patchable(
     before: &Sources,
     after: &Sources,
-    binary_source: &Path,
+    roots: &[PathBuf],
 ) -> Result<Vec<PathBuf>, String> {
     let changed = changes(before, after);
     if changed.is_empty() {
         return Ok(changed);
     }
     for path in &changed {
-        if !path.starts_with(binary_source) || path.extension().is_none_or(|e| e != "rs") {
+        if !roots.iter().any(|root| path.starts_with(root))
+            || path.extension().is_none_or(|e| e != "rs")
+        {
             return Err(format!(
-                "{} is outside the qualified binary's Rust source",
+                "{} is outside the qualified Rust source",
                 path.display()
             ));
         }
@@ -97,6 +97,22 @@ impl VisitMut for Shape {
     fn visit_impl_item_fn_mut(&mut self, item: &mut syn::ImplItemFn) {
         self.body(&mut item.block);
     }
+    /// `rust_ui_live_hot::boundaries! { pub fn ... }` holds ordinary functions, so a body-only
+    /// edit inside it is as patchable as one outside. Any other macro stays opaque: a change
+    /// to its tokens counts as a declaration change.
+    fn visit_item_macro_mut(&mut self, item: &mut syn::ItemMacro) {
+        if item
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "boundaries")
+            && let Ok(mut functions) = syn::parse2::<syn::File>(item.mac.tokens.clone())
+        {
+            self.visit_file_mut(&mut functions);
+            item.mac.tokens = functions.to_token_stream();
+        }
+    }
     fn visit_trait_item_fn_mut(&mut self, item: &mut syn::TraitItemFn) {
         if let Some(block) = &mut item.default {
             self.body(block);
@@ -112,7 +128,7 @@ mod tests {
         patchable(
             &BTreeMap::from([(path.clone(), old.as_bytes().to_vec())]),
             &BTreeMap::from([(path, new.as_bytes().to_vec())]),
-            Path::new("src"),
+            &[PathBuf::from("src")],
         )
         .is_ok()
     }
@@ -135,14 +151,34 @@ mod tests {
         ));
     }
     #[test]
-    fn library_changes_added_files_and_removed_files_skip_patching() {
+    fn bodies_inside_a_boundaries_block_can_change_but_its_signatures_cannot() {
+        let old = "rust_ui_live_hot::boundaries! { pub fn page(ui: &mut Ui) { ui.label(\"a\"); } }";
+        assert!(can_patch(old, &old.replace("\"a\"", "\"b\"")));
+        assert!(!can_patch(
+            old,
+            &old.replace("ui: &mut Ui", "ui: &mut Ui, wide: bool")
+        ));
+        assert!(!can_patch(
+            old,
+            &old.replace("ui.label(\"a\");", "struct Local;")
+        ));
+        // Another macro's tokens are not understood, so any change to them needs a rebuild.
+        let other = "widgets! { pub fn page(ui: &mut Ui) { ui.label(\"a\"); } }";
+        assert!(!can_patch(other, &other.replace("\"a\"", "\"b\"")));
+    }
+
+    #[test]
+    fn changes_outside_the_roots_added_files_and_removed_files_skip_patching() {
         let old = BTreeMap::from([(PathBuf::from("lib/ui.rs"), b"fn draw() {}".to_vec())]);
         let new = BTreeMap::from([(
             PathBuf::from("lib/ui.rs"),
             b"fn draw() { draw_button(); }".to_vec(),
         )]);
-        assert!(patchable(&old, &new, Path::new("src")).is_err());
-        assert!(patchable(&BTreeMap::new(), &new, Path::new("lib")).is_err());
-        assert!(patchable(&old, &BTreeMap::new(), Path::new("lib")).is_err());
+        let (app, library) = (PathBuf::from("src"), PathBuf::from("lib"));
+        assert!(patchable(&old, &new, std::slice::from_ref(&app)).is_err());
+        // A library crate's source can be a qualified root beside the binary's.
+        assert!(patchable(&old, &new, &[app, library.clone()]).is_ok());
+        assert!(patchable(&BTreeMap::new(), &new, std::slice::from_ref(&library)).is_err());
+        assert!(patchable(&old, &BTreeMap::new(), &[library]).is_err());
     }
 }

@@ -5,7 +5,8 @@
 //! entry point so the next frame runs the newest code while app state stays in memory.
 //! Without the feature, or without dx, everything here is a plain function call.
 //!
-//! Limits found with dx 0.7.11 on Windows (decision 0002): only this tip crate is patched;
+//! Limits found with dx 0.7.11 on Windows (decision 0002): this sample patches only its own
+//! binary crate (for UI in a library crate see `examples/egui-library`);
 //! struct layout changes need a restart; patched functions with stack frames over 4 KiB crash,
 //! hence `opt-level = 1` for this package; statics of this crate are not shared with patched
 //! code, so the patch counter lives in the core runtime.

@@ -1,4 +1,4 @@
-//! A single qualified adapter: dx 0.7 on the Windows egui sample.
+//! A single qualified adapter: dx 0.7 on the Windows egui samples.
 //! DX watches a compiler snapshot. Ineligible edits never reach its automatic patcher.
 use super::{
     options::Options,
@@ -16,10 +16,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The qualified packages, each with the source directories whose edits may be patched.
+/// The library sample's second root is a library crate: its boundaries have public symbols.
+const QUALIFIED: [(&str, &[&str]); 2] = [
+    ("rust-ui-live-demo", &["examples/egui-preview/src"]),
+    (
+        "rust-ui-live-library-demo",
+        &["examples/egui-library/src", "examples/egui-library/ui/src"],
+    ),
+];
+
 pub struct HotSession {
     child: Child,
     pub app: Option<Identity>,
     source: PathBuf,
+    roots: Vec<PathBuf>,
     snapshot: PathBuf,
     log: PathBuf,
     stopped: bool,
@@ -27,9 +38,11 @@ pub struct HotSession {
 
 impl HotSession {
     pub fn launch(options: &Options, inputs: &Sources) -> Result<Self, String> {
-        if !cfg!(windows) || !options.sample || options.package != "rust-ui-live-demo" {
-            return Err("No qualified hot-patch adapter for this host/platform".into());
-        }
+        let roots = QUALIFIED
+            .iter()
+            .find(|(package, _)| cfg!(windows) && options.sample && options.package == *package)
+            .map(|(_, roots)| *roots)
+            .ok_or("No qualified hot-patch adapter for this host/platform")?;
         let source = options
             .manifest
             .parent()
@@ -101,6 +114,7 @@ impl HotSession {
         Ok(Self {
             child,
             app: None,
+            roots: roots.iter().map(|root| source.join(root)).collect(),
             source,
             snapshot,
             log,
@@ -152,11 +166,7 @@ impl HotSession {
         after: &Sources,
         stop: &AtomicBool,
     ) -> Result<(), String> {
-        let changed = policy::patchable(
-            before,
-            after,
-            &self.source.join("examples/egui-preview/src"),
-        )?;
+        let changed = policy::patchable(before, after, &self.roots)?;
         let session = options.run_dir.join("session.json");
         let previous = call(&session, Operation::Inspect, None, BTreeMap::new())?
             .frame

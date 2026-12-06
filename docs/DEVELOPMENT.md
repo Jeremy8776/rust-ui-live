@@ -10,6 +10,8 @@ From the checkout, run the checks for the packages affected by your change:
 cargo test -p rust-ui-live-core --locked -j 8
 cargo test -p rust-ui-live --locked -j 8
 cargo test -p rust-ui-live-demo --locked -j 8
+cargo test -p rust-ui-live-hot --locked -j 8
+cargo test -p rust-ui-live-library-ui --locked -j 8
 cargo test -p rust-ui-live-iced --locked -j 8
 cargo clippy -p rust-ui-live --all-targets --locked -j 8 -- -D warnings
 ```

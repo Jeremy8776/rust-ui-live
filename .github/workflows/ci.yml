@@ -23,11 +23,11 @@ jobs:
           rustup default stable
       - name: Formatting
         shell: pwsh
-        run: cargo fmt --package rust-ui-live-core --package rust-ui-live --package rust-ui-live-sample --package rust-ui-live-demo --package rust-ui-live-iced -- --check
+        run: cargo fmt --package rust-ui-live-core --package rust-ui-live --package rust-ui-live-hot --package rust-ui-live-sample --package rust-ui-live-demo --package rust-ui-live-library-demo --package rust-ui-live-library-ui --package rust-ui-live-iced -- --check
       - name: Targeted tests and lint
         shell: pwsh
         run: |
-          foreach ($package in @('rust-ui-live-core', 'rust-ui-live', 'rust-ui-live-sample', 'rust-ui-live-demo', 'rust-ui-live-iced')) {
+          foreach ($package in @('rust-ui-live-core', 'rust-ui-live', 'rust-ui-live-hot', 'rust-ui-live-sample', 'rust-ui-live-demo', 'rust-ui-live-library-ui', 'rust-ui-live-library-demo', 'rust-ui-live-iced')) {
             cargo test -p $package --locked -j 8
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cargo clippy -p $package --all-targets --locked -j 8 -- -D warnings

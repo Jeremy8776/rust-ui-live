@@ -28,6 +28,7 @@ The runner owns the patch supervisor and compiler descendants. Before starting a
 ## Boundaries
 
 - `--experimental-hotpatch` enables the adapter. Default execution and `--restart-only` use the native rebuild path.
+- Update, 6 December 2026: the adapter also covers the `egui-library` sample, whose UI is in a library crate, and bodies inside a `rust_ui_live_hot::boundaries!` block count as function bodies. See the [record](../validation/2026-12-06-library-boundaries.md).
 - The adapter currently targets the Windows egui sample and the measured dx 0.7 CLI. It does not provide universal application/library support. Missing tools and unsupported host/platform combinations fall through automatically.
 - DX 0.7 splits app arguments on whitespace. The adapter declines paths/arguments requiring quoting and uses native rebuild instead. It uses locked offline builds and one Cargo build process at a time, with eight jobs.
 - The syntax gate catches declared structural changes; it is not an ABI or memory-safety proof. Macro expansion, retained closure/local state and the Windows stack-probe issue still require backend qualification. The opt-in flag remains necessary.
