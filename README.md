@@ -4,7 +4,7 @@
 
 Rust UI Live provides a development loop for editing an application's real UI source in your normal editor, including edits made by an LLM. Saved changes stay in those source files, ready for your normal Git workflow.
 
-The goal is a React Fast Refresh / SwiftUI-style experience across Rust GUI frameworks. Today, egui and Iced examples support live presentation values and source rebuild/restart. Experimental code hot-patching is available for the Windows egui sample. Existing applications need a [one-time integration](docs/INTEGRATION.md); wider framework support remains qualification work.
+The goal is a React Fast Refresh / SwiftUI-style experience across Rust GUI frameworks. Today, egui and Iced examples support live presentation values and source rebuild/restart. Experimental code hot-patching is available for the Windows egui samples, including UI code that lives in a library crate. Existing applications need a [one-time integration](docs/INTEGRATION.md); wider framework support remains qualification work.
 
 ## Start
 
@@ -34,7 +34,19 @@ cargo install dioxus-cli@0.7.11 --locked -j 8 --features disable-telemetry,no-do
 
 Eligible function-body and drawing edits can update the same running process. Changed Rust still compiles. The managed runner checks eligibility before passing an edit to the patcher, and requires a newer captured frame to acknowledge the update.
 
-This adapter is experimental and currently qualified only for the Windows egui sample. Declared type/signature changes, library edits and unsupported cases use rebuild/restart. The syntax check is not a memory-safety proof; the Windows stack-probe issue and broader patch safety remain open. See [the procedure and limits](docs/decisions/0004-ordered-live-update-fallbacks.md).
+This adapter is experimental and currently qualified only for the Windows egui samples. Declared type/signature changes, edits outside a sample's own source and unsupported cases use rebuild/restart. The syntax check is not a memory-safety proof; the Windows stack-probe issue and broader patch safety remain open. See [the procedure and limits](docs/decisions/0004-ordered-live-update-fallbacks.md).
+
+### UI in a library crate
+
+Most applications keep their drawing code in a library crate, not in `main.rs`. That works, with one condition: on Windows the patch tool can only swap a function that has a public symbol. A private function used as a patch point is skipped without an error, so the patch loads and the screen does not change.
+
+`rust-ui-live-hot` handles this. Declare patch points with its `boundaries!` macro, and the app checks them against its own symbols when it starts:
+
+```sh
+./target/debug/rust-ui-live dev --sample egui-library --experimental-hotpatch
+```
+
+Edit a function body in `examples/egui-library/ui/src/live.rs` and save. The sample keeps one private boundary on purpose so you can see the warning. `rust-ui-live boundaries --session PATH` lists every boundary and fails if one cannot be patched. To add this to your own application, follow the [one-page guide](docs/LIBRARY-HOTPATCH.md).
 
 ## How updates fall back
 
@@ -79,6 +91,6 @@ The older PowerShell source watcher has been removed because the Rust `dev` runn
 
 Keep session manifests private: they contain local access tokens. The examples use isolated sample content; integration with installed applications and broader toolkit support remain separate work.
 
-[Integration](docs/INTEGRATION.md) | [Live workflow](docs/LIVE-WORKFLOW.md) | [Architecture](docs/ARCHITECTURE.md) | [Roadmap](ROADMAP.md) | [Contributing](CONTRIBUTING.md)
+[Integration](docs/INTEGRATION.md) | [Library hot-patching](docs/LIBRARY-HOTPATCH.md) | [Live workflow](docs/LIVE-WORKFLOW.md) | [Architecture](docs/ARCHITECTURE.md) | [Roadmap](ROADMAP.md) | [Contributing](CONTRIBUTING.md)
 
 [MIT](LICENSE). Dependency licences remain their own.

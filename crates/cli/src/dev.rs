@@ -97,6 +97,28 @@ fn watch_retry(preview: &Preview, failed: &mut bool, error: &str) -> Result<(), 
     Ok(())
 }
 
+/// Session-start check: say now which boundaries dx cannot patch, before an edit under one
+/// silently changes nothing. A host without a boundary report is not an error.
+fn boundaries(preview: &Preview) -> Result<(), String> {
+    let path = preview.options.run_dir.join("boundaries.json");
+    let Ok(report) = crate::boundaries::wait(&path, Duration::from_secs(5)) else {
+        return Ok(());
+    };
+    let unpatchable = report.unpatchable();
+    if unpatchable.is_empty() {
+        return event(preview, "boundaries", "checked", &report.text());
+    }
+    event(
+        preview,
+        "boundaries",
+        "warning",
+        &format!(
+            "Cannot be hot-patched (no stable public symbol), edits under them need a restart: {}",
+            unpatchable.join(", ")
+        ),
+    )
+}
+
 fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
     let mut previous = watch::snapshot(&preview.options.watch)?;
     let mut sources = policy::read(previous.keys().cloned())?;
@@ -122,12 +144,15 @@ fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
                 }
                 hot = Some(session);
                 match ready {
-                    Ok(()) => event(
-                        preview,
-                        "hotpatch",
-                        "ready",
-                        "Verified a captured frame from the owned app",
-                    )?,
+                    Ok(()) => {
+                        event(
+                            preview,
+                            "hotpatch",
+                            "ready",
+                            "Verified a captured frame from the owned app",
+                        )?;
+                        boundaries(preview)?;
+                    }
                     Err(error) => disable_patch(preview, &mut hot, &error)?,
                 }
             }

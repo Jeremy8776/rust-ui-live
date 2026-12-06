@@ -18,7 +18,7 @@ impl Options {
     pub fn parse(args: Vec<String>) -> Result<Option<Self>, String> {
         if args.iter().any(|a| a == "--help" || a == "-h") {
             println!(
-                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--features FEATURES] [--watch PATH] [--run-dir PATH] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement (default 15000). Hot-patching is opt-in, currently qualified only for the Windows egui sample. Unsupported, rejected or failed patches fall back to native rebuilds for the rest of the run. Types/signatures and library edits skip patching. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local and .worktrees.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
+                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|egui-library|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--features FEATURES] [--watch PATH] [--run-dir PATH] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement (default 15000). Hot-patching is opt-in, currently qualified only for the Windows egui samples (egui-library keeps its UI in a library crate). Unsupported, rejected or failed patches fall back to native rebuilds for the rest of the run. Types/signatures and edits outside the sample's own source skip patching. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local and .worktrees.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
             );
             return Ok(None);
         }
@@ -63,7 +63,9 @@ impl Options {
                 "--bin" => binary = Some(value),
                 "--watch" => watch.push(PathBuf::from(value)),
                 "--run-dir" => run_dir = Some(PathBuf::from(value)),
-                "--sample" if value == "egui" || value == "iced" => sample = Some(value),
+                "--sample" if ["egui", "egui-library", "iced"].contains(&value.as_str()) => {
+                    sample = Some(value)
+                }
                 _ => return Err(format!("Unknown option or value '{flag}'; use dev --help")),
             }
         }
@@ -76,10 +78,10 @@ impl Options {
                 );
             }
             package = Some(
-                if sample == "iced" {
-                    "rust-ui-live-iced"
-                } else {
-                    "rust-ui-live-demo"
+                match sample.as_str() {
+                    "iced" => "rust-ui-live-iced",
+                    "egui-library" => "rust-ui-live-library-demo",
+                    _ => "rust-ui-live-demo",
                 }
                 .into(),
             );
@@ -96,7 +98,7 @@ impl Options {
             .map(str::to_owned)
             .to_vec();
         }
-        let package = package.ok_or("Use --sample egui|iced or --package NAME")?;
+        let package = package.ok_or("Use --sample egui|egui-library|iced or --package NAME")?;
         let binary = binary.unwrap_or_else(|| package.clone());
         for name in [&package, &binary] {
             if name.is_empty()

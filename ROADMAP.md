@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 3 December 2026. The initial plan now has a working development implementation. The current supported target is Windows x64; this is not a suite-wide adoption or a signed release.
+Updated 6 December 2026. The initial plan now has a working development implementation. The current supported target is Windows x64; this is not a suite-wide adoption or a signed release.
 
 ## Working first version
 
@@ -41,7 +41,8 @@ See [validation](docs/validation/2026-12-03-v01.md), [integration](docs/INTEGRAT
 - [x] Ordered native runner with explicit patch/rebuild choices, decision logs, initial-build recovery, bounded startup recovery and last-verified executable fallback.
 - [x] Conservative syntax gate routes declared type/signature changes around patching in the managed sample.
 - [ ] Broader ABI/state compatibility qualification; the syntax gate is not a memory-safety proof.
-- [ ] Qualify live edits inside application UI library crates, including warm-cache compiler replay and dependency changes.
+- [x] Hot-patch UI code in a library crate on the Windows egui library sample: exported boundaries, a startup check for unpatchable ones, and pixel-diff proof. See the [guide](docs/LIBRARY-HOTPATCH.md) and [record](docs/validation/2026-12-06-library-boundaries.md).
+- [ ] Move a real application's UI library (the launcher) to `rust-ui-live-hot` and qualify dependency changes, other platforms and large PDBs.
 - [ ] Add a real Iced source hot-reload path and qualify state preservation; connect native framework tooling where appropriate.
 - [ ] Additional adapters with per-platform capability tests; broad Rust GUI coverage is the goal, not a current claim.
 - [ ] Signed packaging and package publication, separately approved.

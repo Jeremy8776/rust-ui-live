@@ -1,0 +1,21 @@
+[package]
+name = "rust-ui-live-hot"
+description = "Hot-patch boundaries that are guaranteed a public symbol, for UI code in library crates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Optional code hot-patching, used only under `dx serve --hot-patch`. Keep in the dx 0.7 line.
+dioxus-devtools = { version = "~0.7.10", optional = true }
+subsecond = { version = "~0.7.10", optional = true }
+
+[features]
+# Off: every boundary is a plain function call and nothing above is compiled.
+hotpatch = ["dep:dioxus-devtools", "dep:subsecond"]
+
+[lints]
+workspace = true
