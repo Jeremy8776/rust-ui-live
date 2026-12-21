@@ -16,6 +16,12 @@ cargo test -p rust-ui-live-iced --locked -j 8
 cargo clippy -p rust-ui-live --all-targets --locked -j 8 -- -D warnings
 ```
 
+The `hotpatch` feature is off by default. On Windows, also check it for the packages that have it (`rust-ui-live-hot`, `rust-ui-live-demo`, `rust-ui-live-library-demo`). CI does this, and compiles every package with the minimum Rust version declared in `Cargo.toml`:
+
+```sh
+cargo clippy -p rust-ui-live-hot --all-targets --features hotpatch --locked -j 8 -- -D warnings
+```
+
 Build the CLI and standalone lifecycle check, then run the check directly:
 
 ```sh

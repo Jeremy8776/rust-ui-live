@@ -33,6 +33,15 @@ jobs:
             cargo clippy -p $package --all-targets --locked -j 8 -- -D warnings
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Hot-patch feature tests and lint
+        shell: pwsh
+        run: |
+          foreach ($package in @('rust-ui-live-hot', 'rust-ui-live-demo', 'rust-ui-live-library-demo')) {
+            cargo test -p $package --features hotpatch --locked -j 8
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo clippy -p $package --all-targets --features hotpatch --locked -j 8 -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Native binaries
         shell: pwsh
         run: |
@@ -46,6 +55,34 @@ jobs:
           cargo build -p rust-ui-live --example dev_smoke --locked -j 8
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./target/debug/examples/dev_smoke.exe
+  minimum-rust:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Declared minimum Rust toolchain
+        shell: pwsh
+        run: |
+          $declared = Select-String -Path Cargo.toml -Pattern '^rust-version = "([0-9.]+)"$'
+          if (-not $declared) { throw 'Cargo.toml declares no rust-version' }
+          $version = $declared.Matches[0].Groups[1].Value
+          rustup toolchain install $version --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$version" >> $env:GITHUB_ENV
+      - name: Compile with the minimum version
+        shell: pwsh
+        run: |
+          rustc --version
+          foreach ($package in @('rust-ui-live-core', 'rust-ui-live', 'rust-ui-live-hot', 'rust-ui-live-demo', 'rust-ui-live-library-demo', 'rust-ui-live-iced')) {
+            cargo check -p $package --all-targets --locked -j 8
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($package in @('rust-ui-live-hot', 'rust-ui-live-demo', 'rust-ui-live-library-demo')) {
+            cargo check -p $package --all-targets --features hotpatch --locked -j 8
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
   portable-runner:
     strategy:
       fail-fast: false
