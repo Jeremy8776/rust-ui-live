@@ -36,6 +36,9 @@ pub fn changes(before: &Sources, after: &Sources) -> Vec<PathBuf> {
 pub enum Verdict {
     /// Every change is a body-only edit inside a qualified source root.
     Patch(Vec<PathBuf>),
+    /// Only comments or spacing changed in the qualified source. dx builds nothing for this,
+    /// so there would be no patch to wait for.
+    Unchanged,
     /// Valid, but it needs a rebuild and restart.
     Ineligible(String),
     /// Not Rust yet, usually a half-finished save. Nothing could be built from it.
@@ -46,10 +49,11 @@ pub enum Verdict {
 pub fn classify(before: &Sources, after: &Sources, roots: &[PathBuf]) -> Verdict {
     let changed = changes(before, after);
     let mut ineligible = None;
+    let mut same_code = true;
     for path in &changed {
         let qualified = roots.iter().any(|root| path.starts_with(root));
         match examine(before.get(path), after.get(path), path, qualified) {
-            Ok(()) => {}
+            Ok(same) => same_code &= same,
             Err(Refusal::Invalid(reason)) => {
                 return Verdict::Invalid(format!("{}{reason}", shown(path)));
             }
@@ -58,7 +62,11 @@ pub fn classify(before: &Sources, after: &Sources, roots: &[PathBuf]) -> Verdict
             }
         }
     }
-    ineligible.map_or(Verdict::Patch(changed), Verdict::Ineligible)
+    match ineligible {
+        Some(reason) => Verdict::Ineligible(reason),
+        None if same_code => Verdict::Unchanged,
+        None => Verdict::Patch(changed),
+    }
 }
 
 enum Refusal {
@@ -67,12 +75,13 @@ enum Refusal {
     Ineligible(&'static str),
 }
 
+/// `Ok(true)` if the code is the same and only comments or spacing changed.
 fn examine(
     old: Option<&Vec<u8>>,
     new: Option<&Vec<u8>>,
     path: &Path,
     qualified: bool,
-) -> Result<(), Refusal> {
+) -> Result<bool, Refusal> {
     let new = new.ok_or(Refusal::Ineligible("the file was removed"))?;
     if path.extension().is_none_or(|e| e != "rs") {
         return Err(Refusal::Ineligible("not Rust source"));
@@ -102,6 +111,9 @@ fn examine(
     if !qualified {
         return Err(Refusal::Ineligible("outside the qualified Rust source"));
     }
+    if old.code == new.code {
+        return Ok(true);
+    }
     if old.nested_item || new.nested_item {
         return Err(Refusal::Ineligible(
             "an item declared inside a function needs a rebuild",
@@ -112,11 +124,13 @@ fn examine(
             "types, signatures, imports or declarations changed",
         ));
     }
-    Ok(())
+    Ok(false)
 }
 
-/// A file's declarations, with function bodies emptied.
 struct FileShape {
+    /// The whole file without comments and spacing. Doc comments are code.
+    code: String,
+    /// The file's declarations, with function bodies emptied.
     tokens: String,
     nested_item: bool,
     /// Why a `boundaries!` block could not be read as functions.
@@ -126,12 +140,14 @@ struct FileShape {
 fn shape(bytes: &[u8]) -> Result<FileShape, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!(": {e}"))?;
     let mut file = syn::parse_file(text).map_err(located)?;
+    let code = file.to_token_stream().to_string();
     let mut visitor = Shape {
         nested_item: false,
         opaque: None,
     };
     visitor.visit_file_mut(&mut file);
     Ok(FileShape {
+        code,
         tokens: file.to_token_stream().to_string(),
         nested_item: visitor.nested_item,
         opaque: visitor.opaque,
@@ -249,6 +265,32 @@ mod tests {
         // Another macro's tokens are not understood, so any change to them needs a rebuild.
         let other = "widgets! { pub fn page(ui: &mut Ui) { ui.label(\"a\"); } }";
         assert!(!can_patch(other, &other.replace("\"a\"", "\"b\"")));
+    }
+
+    #[test]
+    fn a_comment_only_edit_is_not_a_patch_unless_code_changed_too() {
+        let old = "/// Doc.\nfn draw() { struct Local; boundaries! { pub fn a() { b(1); } } }";
+        let noted = old
+            .replace("struct", "// note\n    struct")
+            .replace("b(1);", "\n  /* why */ b(1);\n");
+        let unchanged = |new: &str| {
+            matches!(
+                judge(&[("src/ui.rs", old)], &[("src/ui.rs", new)]),
+                Verdict::Unchanged
+            )
+        };
+        assert!(unchanged(&noted));
+        assert!(!unchanged(&noted.replace("b(1)", "b(2)")));
+        assert!(!unchanged(&old.replace("/// Doc.", "/// Other.")));
+        let (one, two) = ("fn a() { b(1); }", "fn c() { d(1); }");
+        let both = judge(
+            &[("src/a.rs", one), ("src/c.rs", two)],
+            &[
+                ("src/a.rs", "fn a() { b(1); } // note"),
+                ("src/c.rs", "fn c() { d(2); }"),
+            ],
+        );
+        assert!(matches!(both, Verdict::Patch(files) if files.len() == 2));
     }
 
     #[test]

@@ -35,6 +35,6 @@ Tests and Clippy with warnings denied for `rust-ui-live`, a format check, and th
 - A dx that does not become idle within 10 seconds. The runner then stops it, as before, and says that the app may exit.
 - A full rebuild that dx starts by itself after a rejected patch. Its messages were read from the dx 0.7.11 source and are covered by a unit test only.
 
-## Found and left open
+## Found here and fixed next
 
-- A comment-only edit in the sample's source counts as patchable, but dx builds nothing for it. The runner waits for the timeout and then disables patching for the run.
+A comment-only edit in the sample's source counted as patchable, but dx builds nothing for it. The runner waited for the 15 second timeout and then disabled patching for the run. It now records `hotpatch: unchanged` and keeps the session. In a real run the comment save was answered in 0.5 s, and the next code edit was patched in the same process with the unsaved preview kept.

@@ -29,7 +29,7 @@ const QUALIFIED: [(&str, &[&str]); 2] = [
 ];
 
 /// How long dx must have no build running before it counts as idle: after it logged the end
-/// of its last build, and without that message (it starts no build for a comment-only edit).
+/// of its last build, and without that message (it starts no build for an edit it sees no change in).
 const QUIET: Duration = Duration::from_millis(300);
 const QUIET_UNLOGGED: Duration = Duration::from_secs(3);
 const IDLE_LIMIT: Duration = Duration::from_secs(10);

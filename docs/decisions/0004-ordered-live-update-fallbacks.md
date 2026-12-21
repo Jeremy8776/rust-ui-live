@@ -37,11 +37,12 @@ The runner owns the patch supervisor and compiler descendants. Before starting a
 
 ## Update, 21 December 2026: a rejected edit is not a failed backend
 
-The first version disabled patching for the run after any edit it could not patch, including a half-finished save. The three cases are now separate.
+The first version disabled patching for the run after any edit it could not patch, including a half-finished save. The cases are now separate.
 
 | Case | Action | `updates.jsonl` |
 | --- | --- | --- |
 | A changed file is not valid Rust | Compile nothing. Keep the app and the patch session. Compare the next save with the source the app is running. | `hotpatch: waiting`, with file, line and column |
+| Only comments or spacing changed in the sample's own source | Compile nothing. Keep the app and the patch session. dx starts no build for such an edit, so waiting for a patch would time out. Doc comments count as code. | `hotpatch: unchanged` |
 | Valid, but not patchable (types, signatures, imports, files, configuration) | End the patch compiler's builds, then run a normal build. If it succeeds, close the app under the usual unsaved-preview rule and start a new patch session, which launches the app. | `hotpatch: paused`, later `ready` |
 | Backend failure (compiler, timeout, supervisor or app exit) | Disable patching for the run, then rebuild and restart. | `hotpatch: fallback` |
 

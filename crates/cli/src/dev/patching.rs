@@ -25,6 +25,7 @@ pub struct Patching {
 
 /// What the runner does after a save.
 pub enum Next {
+    /// The app runs the saved code.
     Applied,
     /// Keep the app, the session and the last accepted sources.
     Wait,
@@ -116,6 +117,15 @@ impl Patching {
                 )?;
                 self.pause(preview)?;
                 Ok(Next::Rebuild)
+            }
+            Verdict::Unchanged => {
+                event(
+                    preview,
+                    "hotpatch",
+                    "unchanged",
+                    "Only comments or spacing changed, so there is nothing to compile",
+                )?;
+                Ok(Next::Applied)
             }
             Verdict::Patch(changed) => {
                 match session.apply(&preview.options, changed, after, stop) {
