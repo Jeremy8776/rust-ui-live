@@ -174,6 +174,10 @@ impl Patching {
         self.detach()
     }
 
+    pub fn has_session(&self) -> bool {
+        self.session.is_some()
+    }
+
     /// Whether stopping dx now would close the output of an app that still runs.
     pub fn holds_output(&self) -> bool {
         self.idle && self.session.as_ref().is_some_and(HotSession::app_alive)

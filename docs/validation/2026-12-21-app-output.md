@@ -18,6 +18,7 @@ Each run used `--sample egui-library --experimental-hotpatch`. Unless stated, th
 | Runner stopped with the `stop` file | App gone; preview lost | Runner waits; after the revert it closes the app and exits with 0 |
 | Ctrl+C in the runner's console, app that does not print | App gone; preview lost | Runner waits; app and preview kept |
 | Ctrl+C, then Ctrl+C again | Not run | The first waits. The second exits at once, and the printing app is lost, as the runner's message says |
+| `stop` file, then a new `stop` file | Not run | The first is consumed and waits. The second exits at once |
 | Patch timeout of 100 ms, dx still compiling, app not printing | Not run | dx's build ended, app and preview kept, restart after the revert |
 | Comment-only edit, for which dx starts no build | Not run | Fallback after the 15 s timeout; app and preview kept |
 
@@ -32,6 +33,7 @@ Tests and Clippy with warnings denied for `rust-ui-live`, a format check, and th
 ## Not verified
 
 - macOS and Linux. The adapter is qualified on Windows only.
+- An app that never answers while the runner stops. The limit of 10 attempts is covered by a unit test only.
 - A dx that does not become idle within 10 seconds. The runner then stops it, as before, and says that the app may exit.
 - A full rebuild that dx starts by itself after a rejected patch. Its messages were read from the dx 0.7.11 source and are covered by a unit test only.
 

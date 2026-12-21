@@ -1,6 +1,7 @@
 //! Ordered updates: host data reload, acknowledged code patch, rebuild/restart, recovery.
 mod diagnostics;
 mod events;
+mod finish;
 mod hotpatch;
 mod lock;
 mod options;
@@ -37,36 +38,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         // Say it now: ending the patch session can wait for an unsaved preview.
         let _ = event(&preview, "stop", "failed", error);
     }
-    let finished = finish(&mut preview, &mut patching, &stop);
+    let finished = finish::finish(&mut preview, &mut patching, &stop);
     preview.shutdown();
     result.and(finished)
-}
-
-/// Ends the patch session without losing an unsaved preview. dx holds that app's output, so
-/// the runner stays until the preview is saved or reverted, unless it is stopped again.
-fn finish(preview: &mut Preview, patching: &mut Patching, stop: &AtomicBool) -> Result<(), String> {
-    patching.pause(preview)?;
-    stop.store(false, Ordering::Relaxed);
-    let mut told = false;
-    while patching.holds_output() && !stop.load(Ordering::Relaxed) {
-        let reason = match preview.close() {
-            Ok(true) => break,
-            Ok(false) => "It has an unsaved preview".to_owned(),
-            Err(error) => error,
-        };
-        if !std::mem::replace(&mut told, true) {
-            event(
-                preview,
-                "stop",
-                "waiting",
-                &format!(
-                    "The app is still open. {reason}. The runner stops when the app can close: save or revert the preview. Ctrl+C again stops the runner now, but then the app may exit if it prints"
-                ),
-            )?;
-        }
-        thread::sleep(Duration::from_millis(300));
-    }
-    patching.detach()
 }
 
 fn event(preview: &Preview, step: &str, outcome: &str, reason: &str) -> Result<(), String> {

@@ -21,7 +21,7 @@ Keep the window open and edit `examples/egui-preview/src/main.rs` or `examples/e
 
 Use `--sample iced` for the Iced example. Run the built CLI directly so a wrapping `cargo run` does not compete with the runner's own builds. Each build targets one package with eight jobs.
 
-The runner prints its session directory. You can reuse that directory after the run ends. Use another `--run-dir PATH` for a second session at the same time. Stop with Ctrl+C or a `stop` file in that directory. An unsaved presentation preview is left open for you to save or revert. With code hot-patching, the runner also stays until you do; press Ctrl+C again to stop it at once.
+The runner prints its session directory. You can reuse that directory after the run ends. Use another `--run-dir PATH` for a second session at the same time. Stop with Ctrl+C or a `stop` file in that directory. An unsaved presentation preview is left open for you to save or revert. With code hot-patching, the runner also stays until you do; press Ctrl+C again, or create the `stop` file again, to stop it at once.
 
 ## Try code hot-patching
 
