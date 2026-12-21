@@ -89,7 +89,7 @@ rust-ui-live frame --session RUN/session.json --capture   # note "seq"
 rust-ui-live frame --session RUN/session.json --after SEQ
 ```
 
-`changed_pixels` must be above zero and `bounds` must be where you edited. Zero changed pixels after a patch means the boundary above your edit was not remapped.
+`changed_pixels` must be above zero and `bounds` must be where you edited. Zero changed pixels after a drawing edit means the boundary above your edit was not remapped, or the edited part is not visible. A logic-only edit can correctly change none. `rust-ui-live dev` makes this comparison for you after each patch.
 
 ## When you still need a restart
 
