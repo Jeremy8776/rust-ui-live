@@ -104,6 +104,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "[package]\nname=\"live-runner-fixture\"\nversion=\"0.0.0\"\nedition=\"2024\"\n[workspace]\n[features]\npilot=[]\n[dependencies]\nrust-ui-live-core={{path={core}}}\nserde_json=\"=1.0.154\"\n"
         ),
     )?;
+    // Resolve to the versions this checkout uses, even if one has since been yanked.
+    fs::copy(project.join("Cargo.lock"), root.join("Cargo.lock"))?;
     fs::write(&source, HOST)?;
     fs::write(
         run.join("live.json"),
@@ -156,6 +158,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session = run.join("session.json");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_event(&run, "build", "failed", 1);
+        // The compiler's own error reaches the terminal, not only build.log.
+        log_wait(&log_path, "error: could not compile `live-runner-fixture`");
         assert!(event_count(&run, "hotpatch", "unsupported") > 0);
         assert!(!session.exists());
         fs::write(&source, HOST).unwrap();
@@ -277,7 +281,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Err(format!("Runner smoke failed; see {}", log_path.display()).into());
     }
-    let result = json!({"checks":["unsupported patch adapter falls back", "initial build failure waits for corrected save", "failed startup restores verified executable without a retry loop", "corrected save recovers after failed startup", "build and launch", "dirty preview defers replacement", "revert permits restart", "state restored by host", "invalid source retains responsive old process", "valid source recovers", "manual data saves retain PID", "normal stop closes own app and removes manifest/lock"], "platform": std::env::consts::OS, "host":"CPU-only stand-in", "runner":"Rust CLI, direct Cargo/process calls"});
+    let result = json!({"checks":["unsupported patch adapter falls back", "compiler errors are printed in the terminal", "initial build failure waits for corrected save", "failed startup restores verified executable without a retry loop", "corrected save recovers after failed startup", "build and launch", "dirty preview defers replacement", "revert permits restart", "state restored by host", "invalid source retains responsive old process", "valid source recovers", "manual data saves retain PID", "normal stop closes own app and removes manifest/lock"], "platform": std::env::consts::OS, "host":"CPU-only stand-in", "runner":"Rust CLI, direct Cargo/process calls"});
     fs::write(
         root.join("result.json"),
         serde_json::to_vec_pretty(&result)?,

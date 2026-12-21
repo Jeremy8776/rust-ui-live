@@ -1,11 +1,13 @@
 //! A single qualified adapter: dx 0.7 on the Windows egui samples.
 //! DX watches a compiler snapshot. Ineligible edits never reach its automatic patcher.
 use super::{
+    lock,
     options::Options,
     owned::{self, Identity},
-    policy::{self, Sources},
+    policy::{self, Sources, Verdict},
 };
-use rust_ui_live_core::{Operation, SessionInfo, call};
+use crate::frame;
+use rust_ui_live_core::{FrameInfo, Operation, SessionInfo, call};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -49,9 +51,8 @@ impl HotSession {
             .ok_or("Manifest has no directory")?
             .to_path_buf();
         let snapshot = options.run_dir.join("compiler-snapshot");
-        if snapshot.exists() {
-            return Err("Compiler snapshot already exists; use a fresh run directory".into());
-        }
+        // An earlier session in this run, or a leftover the runner could not clear at start.
+        lock::clear_patch_files(&options.run_dir)?;
         let args = options
             .app_args()
             .into_iter()
@@ -159,18 +160,21 @@ impl HotSession {
         Err("Hot-patch startup did not produce a verified app frame".into())
     }
 
-    pub fn update(
+    pub fn classify(&self, before: &Sources, after: &Sources) -> Verdict {
+        policy::classify(before, after, &self.roots)
+    }
+
+    /// Compiles and loads an eligible edit. Returns what it did to the captured pixels. Any
+    /// error is a failure of the patch backend, not of the edit's eligibility.
+    pub fn apply(
         &mut self,
         options: &Options,
-        before: &Sources,
+        changed: Vec<PathBuf>,
         after: &Sources,
         stop: &AtomicBool,
-    ) -> Result<(), String> {
-        let changed = policy::patchable(before, after, &self.roots)?;
+    ) -> Result<String, String> {
         let session = options.run_dir.join("session.json");
-        let previous = call(&session, Operation::Inspect, None, BTreeMap::new())?
-            .frame
-            .ok_or("Host cannot acknowledge code updates")?;
+        let previous = baseline(&session)?;
         let offset = fs::metadata(&self.log).map_err(|e| e.to_string())?.len() as usize;
         for path in changed {
             let relative = path.strip_prefix(&self.source).map_err(|e| e.to_string())?;
@@ -190,7 +194,7 @@ impl HotSession {
                 && frame.meta.patch > previous.meta.patch
                 && frame.seq > previous.seq
             {
-                return Ok(());
+                return Ok(pixels(frame, previous));
             }
             if self.failed_since(offset) {
                 return Err("Patch compilation failed; see hotpatch.log".into());
@@ -205,10 +209,9 @@ impl HotSession {
 
     fn failed_since(&self, offset: usize) -> bool {
         let bytes = fs::read(&self.log).unwrap_or_default();
-        let text = String::from_utf8_lossy(bytes.get(offset..).unwrap_or_default());
-        text.contains("Build failed")
-            || text.contains("could not compile")
-            || text.contains("error: ")
+        dx_failed(&String::from_utf8_lossy(
+            bytes.get(offset..).unwrap_or_default(),
+        ))
     }
 
     pub fn detach(&mut self) -> Result<(), String> {
@@ -226,6 +229,65 @@ impl Drop for HotSession {
             let _ = self.detach();
         }
     }
+}
+
+/// The frame to compare a patch with. A fresh capture keeps typing and clicks made since the
+/// last stored frame out of the comparison; a host that does not answer in time still has
+/// that stored frame.
+fn baseline(session: &Path) -> Result<FrameInfo, String> {
+    let stored = call(session, Operation::Inspect, None, BTreeMap::new())?
+        .frame
+        .ok_or("Host cannot acknowledge code updates")?;
+    let asked = call(session, Operation::Capture, None, BTreeMap::new()).is_ok_and(|r| r.ok);
+    if asked && let Ok(fresh) = frame::wait(session, Some(stored.seq), Duration::from_secs(2)) {
+        return Ok(fresh);
+    }
+    Ok(stored)
+}
+
+/// Compares the acknowledged frame with the one from before the edit, not with whichever
+/// frame the host stored last.
+fn pixels(after: FrameInfo, before: FrameInfo) -> String {
+    let pair = FrameInfo {
+        previous: Some(before.path),
+        ..after
+    };
+    match frame::compare(&pair) {
+        Ok((Some(diff), _)) => frame::describe(&diff),
+        Ok((None, _)) => "Pixels not compared: the earlier frame is no longer stored".into(),
+        Err(error) => format!("Pixels not compared: {error}"),
+    }
+}
+
+/// Whether dx itself reported a failure. The log also holds the app's own output, one line
+/// per message with the same `12.34s ERROR ` prefix, and compiler output quoted by dx. So only
+/// dx's own messages count, and only directly after that prefix.
+fn dx_failed(log: &str) -> bool {
+    log.lines().any(|line| {
+        let line = plain(line);
+        let Some((time, message)) = line.trim_start().split_once(" ERROR ") else {
+            return false;
+        };
+        time.strip_suffix('s')
+            .is_some_and(|t| t.parse::<f64>().is_ok())
+            && [
+                "Build failed: ",
+                "Failed to hot-patch app: ",
+                "Failed to open app: ",
+            ]
+            .iter()
+            .any(|own| message.starts_with(own))
+    })
+}
+
+/// Removes terminal colour sequences (`ESC [ ... m`).
+fn plain(line: &str) -> String {
+    let mut parts = line.split("\u{1b}[");
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        text.push_str(part.split_once('m').map_or(part, |(_, rest)| rest));
+    }
+    text
 }
 
 fn copy(source: &Path, destination: &Path) -> Result<(), String> {
@@ -249,4 +311,28 @@ fn copy(source: &Path, destination: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The formats are from dx 0.7.11 logs.
+    #[test]
+    fn only_dx_reporting_its_own_failure_counts_as_a_failed_patch() {
+        assert!(dx_failed(
+            "  9.37s ERROR \u{1b}[31mBuild failed\u{1b}[0m: Failed to replay workspace crate 'ui'"
+        ));
+        assert!(dx_failed("  9.37s ERROR Failed to hot-patch app: no cache"));
+        for app_output in [
+            " 11.75s ERROR error: app stderr",
+            " 11.75s  INFO error: app stdout",
+            " 11.75s ERROR upload: Build failed: 500 from server",
+            " 11.75s  INFO could not compile the shader, using the fallback",
+            "Build failed: printed without dx's prefix",
+            " 11.75s  INFO Hot-patching: \u{1b}[32mui\\src\\live.rs\u{1b}[0m took 1799ms",
+        ] {
+            assert!(!dx_failed(app_output), "{app_output}");
+        }
+    }
 }

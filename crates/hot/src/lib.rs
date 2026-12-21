@@ -421,6 +421,7 @@ mod tests {
     #[test]
     fn boundaries_cover_methods_free_functions_and_nesting() {
         let mut pane = Pane { drawn: vec![] };
+        live::nothing();
         live::page(&mut pane);
         assert_eq!(live::row(&mut pane, "three"), 3);
         assert_eq!(pane.drawn, ["one", "two", "three"]);

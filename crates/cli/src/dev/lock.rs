@@ -7,7 +7,7 @@ use super::owned;
 use rust_ui_live_core::SessionInfo;
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{ErrorKind, Write},
     path::Path,
 };
 
@@ -33,7 +33,7 @@ fn claim(path: &Path, lock: &[u8]) -> Result<(), String> {
     for _ in 0..2 {
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(mut file) => return file.write_all(lock).map_err(|e| e.to_string()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                 let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
                 match owned::stamp_owner_alive(&text) {
                     Some(false) => {
@@ -57,8 +57,8 @@ fn claim(path: &Path, lock: &[u8]) -> Result<(), String> {
     Err("Another runner claimed the run directory first".into())
 }
 
-/// With the lock held, removes what an earlier runner left behind: its stop request and the
-/// manifest of an app that has exited. A live app is never taken over.
+/// With the lock held, removes what an earlier runner left behind: its stop request, the
+/// manifest of an app that has exited and its hot-patch files. A live app is never taken over.
 fn clear_leftovers(run_dir: &Path) -> Result<(), String> {
     let session = run_dir.join("session.json");
     if session.exists() {
@@ -73,8 +73,41 @@ fn clear_leftovers(run_dir: &Path) -> Result<(), String> {
         }
         fs::remove_file(&session).map_err(|e| e.to_string())?;
     }
-    match fs::remove_file(run_dir.join("stop")) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+    remove_if_present(&run_dir.join("stop"))?;
+    // Only hot-patching needs these gone, and it checks again. Do not block a plain run.
+    if let Err(error) = clear_patch_files(run_dir) {
+        println!("Could not clear an earlier hot-patch session: {error}");
+    }
+    Ok(())
+}
+
+/// Removes an earlier patch session's compiler snapshot and boundary report. Call it only
+/// while holding the run-directory lock and with no patch session running.
+///
+/// The snapshot must be a real directory: a symlink or junction with its name was not made by
+/// this runner, so it is refused and its target is never touched. Links found inside the
+/// snapshot are removed as links, which `remove_dir_all` guarantees.
+pub fn clear_patch_files(run_dir: &Path) -> Result<(), String> {
+    remove_if_present(&run_dir.join("boundaries.json"))?;
+    let snapshot = run_dir.join("compiler-snapshot");
+    match fs::symlink_metadata(&snapshot) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", snapshot.display())),
+        Ok(meta) if meta.is_dir() => {
+            fs::remove_dir_all(&snapshot).map_err(|e| format!("{}: {e}", snapshot.display()))
+        }
+        Ok(_) => Err(format!(
+            "{} is a link or a file, not this runner's snapshot; remove it or use another --run-dir",
+            snapshot.display()
+        )),
+    }
+}
+
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("{}: {error}", path.display()))
+        }
         _ => Ok(()),
     }
 }
@@ -107,6 +140,60 @@ mod tests {
         assert!(!lock.exists() && session.exists());
         fs::remove_file(&session).unwrap();
         fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_earlier_patch_session_is_cleared_but_nothing_outside_it() {
+        let root = std::env::temp_dir().join(format!("rust-ui-live-clear-{}", std::process::id()));
+        let (run, outside) = (root.join("run"), root.join("outside"));
+        let snapshot = run.join("compiler-snapshot");
+        fs::create_dir_all(snapshot.join("crates/ui")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.rs"), "keep").unwrap();
+        fs::write(snapshot.join("crates/ui/lib.rs"), "old").unwrap();
+        fs::write(run.join("boundaries.json"), "{}").unwrap();
+        fs::write(run.join("state.json"), "{}").unwrap();
+        link_dir(&outside, &snapshot.join("linked"));
+
+        // A link inside the snapshot goes; what it points to stays.
+        acquire(&run).unwrap();
+        assert!(!snapshot.exists() && !run.join("boundaries.json").exists());
+        assert!(run.join("state.json").exists() && outside.join("keep.rs").exists());
+        fs::remove_file(run.join("runner.lock")).unwrap();
+
+        // A link in place of the snapshot is refused. The run itself is not blocked.
+        link_dir(&outside, &snapshot);
+        assert!(clear_patch_files(&run).unwrap_err().contains("is a link"));
+        acquire(&run).unwrap();
+        assert!(fs::symlink_metadata(&snapshot).is_ok() && outside.join("keep.rs").exists());
+
+        #[cfg(windows)]
+        fs::remove_dir(&snapshot).unwrap();
+        #[cfg(unix)]
+        fs::remove_file(&snapshot).unwrap();
+        for file in ["run/runner.lock", "run/state.json", "outside/keep.rs"] {
+            fs::remove_file(root.join(file)).unwrap();
+        }
+        for dir in [&run, &outside, &root] {
+            fs::remove_dir(dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn link_dir(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A junction, which needs no special privilege, unlike a Windows symlink.
+    #[cfg(windows)]
+    fn link_dir(target: &Path, link: &Path) {
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     fn manifest(pid: u32) -> String {

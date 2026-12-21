@@ -1,4 +1,5 @@
 use super::Preview;
+use crate::dev::{diagnostics, events::shown};
 use std::{
     fs::File,
     io::{BufRead, BufReader},
@@ -40,10 +41,11 @@ impl Preview {
             .status()
             .map_err(|e| format!("Cannot start Cargo: {e}"))?;
         if !status.success() {
-            self.built = None;
+            let text = std::fs::read(&path).map_err(|e| e.to_string())?;
             println!(
-                "Build failed; previous preview kept. See {}",
-                path.display()
+                "\n{}\n\nFull build log: {}",
+                diagnostics::errors(&String::from_utf8_lossy(&text)),
+                shown(&path)
             );
             return Ok(false);
         }

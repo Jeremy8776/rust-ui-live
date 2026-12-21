@@ -2703,6 +2703,7 @@ name = "rust-ui-live"
 version = "0.1.0-dev"
 dependencies = [
  "ctrlc",
+ "proc-macro2",
  "quote",
  "rust-ui-live-core",
  "serde_json",

@@ -3,7 +3,7 @@
 //! Hosts capture after startup, accepted presentation changes and applied code patches, and
 //! on request. The command reads the PNGs the app stored beside its session manifest.
 use rust_ui_live_core::{
-    FrameInfo, Operation, call,
+    FrameDiff, FrameInfo, Operation, call,
     frame::{diff, diff_image, read_png, write_png},
 };
 use std::{
@@ -70,7 +70,24 @@ pub fn wait(session: &Path, after: Option<u64>, timeout: Duration) -> Result<Fra
     }
 }
 
-type Report = (Option<rust_ui_live_core::FrameDiff>, Option<PathBuf>);
+type Report = (Option<FrameDiff>, Option<PathBuf>);
+
+/// What an update did to the screen, for a developer.
+pub fn describe(diff: &FrameDiff) -> String {
+    let total = diff.total_pixels;
+    match diff.bounds {
+        _ if diff.size_changed => {
+            "Pixels not compared: the window size changed between the two frames".into()
+        }
+        Some([x, y, width, height]) => format!(
+            "Changed {} of {total} pixels, inside x {x}, y {y}, width {width}, height {height}.",
+            diff.changed_pixels
+        ),
+        None => format!(
+            "0 of {total} pixels changed. That is normal for a logic-only edit. If you edited drawing code, it did not reach this screen: check that the edited part is visible and under a patchable boundary (rust-ui-live boundaries)."
+        ),
+    }
+}
 
 /// Diff against the previous stored frame, if it is still on disk.
 pub fn compare(info: &FrameInfo) -> Result<Report, String> {
@@ -88,4 +105,26 @@ pub fn compare(info: &FrameInfo) -> Result<Report, String> {
         image_path = Some(path);
     }
     Ok((Some(summary), image_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_ui_live_core::Frame;
+
+    #[test]
+    fn an_update_is_described_by_its_pixels_and_no_change_is_said_plainly() {
+        let before = Frame::new(4, 2, vec![0; 32]).unwrap();
+        let mut after = before.clone();
+        assert!(describe(&diff(&before, &after)).starts_with("0 of 8 pixels changed."));
+        // Pixels (1, 0) and (2, 1).
+        after.rgba[4] = 9;
+        after.rgba[24] = 9;
+        assert_eq!(
+            describe(&diff(&before, &after)),
+            "Changed 2 of 8 pixels, inside x 1, y 0, width 2, height 2."
+        );
+        let resized = Frame::new(2, 2, vec![0; 16]).unwrap();
+        assert!(describe(&diff(&before, &resized)).contains("window size changed"));
+    }
 }

@@ -59,7 +59,11 @@ impl Preview {
             std::env::consts::EXE_SUFFIX
         ));
         fs::copy(path, &saved).map_err(|e| e.to_string())?;
-        self.good = Some(saved);
+        if let Some(old) = self.good.replace(saved.clone())
+            && old != saved
+        {
+            let _ = fs::remove_file(old);
+        }
         Ok(())
     }
 
@@ -140,6 +144,16 @@ impl Preview {
             thread::sleep(Duration::from_millis(25));
         }
         Err("Preview did not close in time; leaving its process intact".into())
+    }
+
+    /// Closes the owned app so that a patch session can launch its own. `false` means an
+    /// unsaved preview keeps it open; the caller asks again later.
+    pub fn close(&mut self) -> Result<bool, String> {
+        let closed = self.stop_child()?;
+        if closed {
+            self.deferred = false;
+        }
+        Ok(closed)
     }
 
     pub fn replace(&mut self) -> Result<bool, String> {
