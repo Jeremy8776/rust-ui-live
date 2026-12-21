@@ -1,4 +1,5 @@
 //! Ordered updates: host data reload, acknowledged code patch, rebuild/restart, recovery.
+mod diagnostics;
 mod events;
 mod hotpatch;
 mod lock;
