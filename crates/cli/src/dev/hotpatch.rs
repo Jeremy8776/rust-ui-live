@@ -1,6 +1,7 @@
 //! A single qualified adapter: dx 0.7 on the Windows egui samples.
 //! DX watches a compiler snapshot. Ineligible edits never reach its automatic patcher.
 use super::{
+    lock,
     options::Options,
     owned::{self, Identity},
     policy::{self, Sources},
@@ -49,9 +50,8 @@ impl HotSession {
             .ok_or("Manifest has no directory")?
             .to_path_buf();
         let snapshot = options.run_dir.join("compiler-snapshot");
-        if snapshot.exists() {
-            return Err("Compiler snapshot already exists; use a fresh run directory".into());
-        }
+        // An earlier session in this run, or a leftover the runner could not clear at start.
+        lock::clear_patch_files(&options.run_dir)?;
         let args = options
             .app_args()
             .into_iter()
