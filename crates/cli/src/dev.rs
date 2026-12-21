@@ -39,6 +39,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         let _ = event(&preview, "stop", "failed", error);
     }
     let finished = finish::finish(&mut preview, &mut patching, &stop);
+    if let (Err(_), Err(error)) = (&result, &finished) {
+        // Only the first error is returned, but a compiler left running must not go unsaid.
+        let _ = event(&preview, "stop", "failed", error);
+    }
     preview.shutdown();
     result.and(finished)
 }

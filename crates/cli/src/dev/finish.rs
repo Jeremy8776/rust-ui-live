@@ -28,6 +28,8 @@ pub fn finish(
     stop.store(false, Ordering::Relaxed);
     let run = preview.options.run_dir.clone();
     let file = run.join("stop");
+    // A file that cannot be removed is still the first request. Counting it as the second would
+    // end the wait at once and lose the preview; Ctrl+C can still force the exit.
     let consumed = match fs::remove_file(&file) {
         Ok(()) => true,
         Err(error) => error.kind() == ErrorKind::NotFound,
