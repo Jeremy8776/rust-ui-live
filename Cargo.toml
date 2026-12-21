@@ -10,8 +10,10 @@ license = "MIT"
 repository = "https://github.com/Jeremy8776/rust-ui-live"
 
 [workspace.dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+# Ranges, not `=` pins: adopters resolve `rust-ui-live-core` in their own projects, where an exact pin
+# fails once that version is yanked or anything else needs a newer one. Cargo.lock fixes our builds.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.154"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
