@@ -104,6 +104,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "[package]\nname=\"live-runner-fixture\"\nversion=\"0.0.0\"\nedition=\"2024\"\n[workspace]\n[features]\npilot=[]\n[dependencies]\nrust-ui-live-core={{path={core}}}\nserde_json=\"=1.0.154\"\n"
         ),
     )?;
+    // Resolve to the versions this checkout uses, even if one has since been yanked.
+    fs::copy(project.join("Cargo.lock"), root.join("Cargo.lock"))?;
     fs::write(&source, HOST)?;
     fs::write(
         run.join("live.json"),
