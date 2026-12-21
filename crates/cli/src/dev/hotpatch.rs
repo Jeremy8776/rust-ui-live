@@ -205,10 +205,9 @@ impl HotSession {
 
     fn failed_since(&self, offset: usize) -> bool {
         let bytes = fs::read(&self.log).unwrap_or_default();
-        let text = String::from_utf8_lossy(bytes.get(offset..).unwrap_or_default());
-        text.contains("Build failed")
-            || text.contains("could not compile")
-            || text.contains("error: ")
+        dx_failed(&String::from_utf8_lossy(
+            bytes.get(offset..).unwrap_or_default(),
+        ))
     }
 
     pub fn detach(&mut self) -> Result<(), String> {
@@ -226,6 +225,37 @@ impl Drop for HotSession {
             let _ = self.detach();
         }
     }
+}
+
+/// Whether dx itself reported a failure. The log also holds the app's own output, one line
+/// per message with the same `12.34s ERROR ` prefix, and compiler output quoted by dx. So only
+/// dx's own messages count, and only directly after that prefix.
+fn dx_failed(log: &str) -> bool {
+    log.lines().any(|line| {
+        let line = plain(line);
+        let Some((time, message)) = line.trim_start().split_once(" ERROR ") else {
+            return false;
+        };
+        time.strip_suffix('s')
+            .is_some_and(|t| t.parse::<f64>().is_ok())
+            && [
+                "Build failed: ",
+                "Failed to hot-patch app: ",
+                "Failed to open app: ",
+            ]
+            .iter()
+            .any(|own| message.starts_with(own))
+    })
+}
+
+/// Removes terminal colour sequences (`ESC [ ... m`).
+fn plain(line: &str) -> String {
+    let mut parts = line.split("\u{1b}[");
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        text.push_str(part.split_once('m').map_or(part, |(_, rest)| rest));
+    }
+    text
 }
 
 fn copy(source: &Path, destination: &Path) -> Result<(), String> {
@@ -249,4 +279,28 @@ fn copy(source: &Path, destination: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The formats are from dx 0.7.11 logs.
+    #[test]
+    fn only_dx_reporting_its_own_failure_counts_as_a_failed_patch() {
+        assert!(dx_failed(
+            "  9.37s ERROR \u{1b}[31mBuild failed\u{1b}[0m: Failed to replay workspace crate 'ui'"
+        ));
+        assert!(dx_failed("  9.37s ERROR Failed to hot-patch app: no cache"));
+        for app_output in [
+            " 11.75s ERROR error: app stderr",
+            " 11.75s  INFO error: app stdout",
+            " 11.75s ERROR upload: Build failed: 500 from server",
+            " 11.75s  INFO could not compile the shader, using the fallback",
+            "Build failed: printed without dx's prefix",
+            " 11.75s  INFO Hot-patching: \u{1b}[32mui\\src\\live.rs\u{1b}[0m took 1799ms",
+        ] {
+            assert!(!dx_failed(app_output), "{app_output}");
+        }
+    }
 }
