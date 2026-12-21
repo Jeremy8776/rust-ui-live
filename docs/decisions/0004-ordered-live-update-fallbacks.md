@@ -23,7 +23,7 @@ The managed adapter therefore builds a private compiler snapshot of the known sa
 
 The parser compares declarations with function and method bodies removed. Existing Rust files within the egui binary's source may qualify. Added/deleted files, type definitions, signatures, imports, local item declarations, build configuration, external assets and library-crate changes use rebuild/restart. Invalid or incomplete Rust waits for the next save. A patch requires a live captured-frame acknowledgement, not just a compiler log claiming success.
 
-The runner owns the patch supervisor and compiler descendants. Before starting a fallback Cargo build, it stops those processes while preserving the identified preview app and its descendants. Shutdown is bounded; failure to stop an owned compiler refuses a competing build. Attached processes are tracked by PID and start time. Session ownership is checked before app closure or removal of a dead app's stale manifest.
+The runner owns the patch supervisor and compiler descendants. Before starting a fallback Cargo build, it stops the compilers while preserving the identified preview app and its descendants. While that app runs, the supervisor (dx) stays, idle; see the second update below. Shutdown is bounded; failure to stop an owned compiler refuses a competing build. Attached processes are tracked by PID and start time. Session ownership is checked before app closure or removal of a dead app's stale manifest.
 
 ## Boundaries
 
@@ -42,7 +42,7 @@ The first version disabled patching for the run after any edit it could not patc
 | Case | Action | `updates.jsonl` |
 | --- | --- | --- |
 | A changed file is not valid Rust | Compile nothing. Keep the app and the patch session. Compare the next save with the source the app is running. | `hotpatch: waiting`, with file, line and column |
-| Valid, but not patchable (types, signatures, imports, files, configuration) | Stop the patch compiler, then run a normal build. If it succeeds, close the app under the usual unsaved-preview rule and start a new patch session, which launches the app. | `hotpatch: paused`, later `ready` |
+| Valid, but not patchable (types, signatures, imports, files, configuration) | End the patch compiler's builds, then run a normal build. If it succeeds, close the app under the usual unsaved-preview rule and start a new patch session, which launches the app. | `hotpatch: paused`, later `ready` |
 | Backend failure (compiler, timeout, supervisor or app exit) | Disable patching for the run, then rebuild and restart. | `hotpatch: fallback` |
 
 - The order in the second case keeps one Cargo build at a time, and keeps the old app open if the build fails. The cost is a second build by dx, with no window open while it runs. If the new session cannot start, the runner uses the executable it has just built.
@@ -51,8 +51,24 @@ The first version disabled patching for the run after any edit it could not patc
 - A new session removes the previous `compiler-snapshot` and `boundaries.json`, so a run directory can be reused. This happens only while the runner holds the directory's lock. A symlink or junction named `compiler-snapshot` is refused and its target is not touched.
 - The patch log also carries the app's output. Only dx's own failure messages, directly after its time and level prefix, count as a failed patch.
 - An acknowledged patch is reported with its changed pixel count and bounds, compared with a frame captured just before the patch. Zero changed pixels is stated and is not a failure, because a logic-only edit is valid. The comparison cannot tell a patch from other changes in that time, such as typing or animation.
-- Known limit: an app that writes to stdout or stderr can exit when its patch compiler is stopped, because dx holds the other end of those pipes. The runner then recovers or restarts it, but an unsaved preview in that app is lost.
 
 See the [record](../validation/2026-12-21-first-run-fixes.md).
+
+## Second update, 21 December 2026: dx stays until its app has closed
+
+dx holds the other end of the app's stdout and stderr. Stopping dx made the next `println!` in the app panic, so an unsaved preview was lost. This affected a paused session, a backend failure and stopping the runner.
+
+**Decision:** the runner ends dx's builds but keeps dx itself, idle, until the app has closed.
+
+- **One Cargo build at a time.** dx builds only when its private snapshot changes, and only the runner changes that. Before Cargo starts, the runner stops every compiler process under dx. It then requires that dx has logged the end of its last build and has had no compiler for 300 ms. Without that log message, it requires 3 seconds with no compiler. If this takes more than 10 seconds, it stops dx as before and records `hotpatch: stopped`.
+- **Ownership is unchanged.** Only processes below the runner's own dx are stopped, never the identified app or its children. An idle session never patches again. A new session starts only after the old dx has stopped.
+- **Stopping the runner.** If the app from a patch session has an unsaved preview, the runner records `stop: waiting` and stays until the preview is saved or reverted. It then closes the app and exits. A second Ctrl+C exits at once, and an app that prints may then exit too. An app started by the rebuild path writes to `app.log`, so it is still left running, as before.
+- **Ctrl+C.** dx now runs in its own process group on Windows, like a natively launched app. Before, Ctrl+C in the runner's terminal also reached dx and the app.
+
+**Alternative rejected:** give the app output handles that outlive dx. dx always creates the pipes and has no option to change them. The app would have to replace its own handles, which needs `unsafe` code or a new dependency, and a change in every host.
+
+The cost is one idle dx process while a restart is deferred or a build is broken. Killing the runner itself still leaves dx running, as before.
+
+See the [record](../validation/2026-12-21-app-output.md).
 
 See [validation](../validation/2026-12-03-ordered-fallbacks.md) and [the live workflow](../LIVE-WORKFLOW.md).

@@ -31,9 +31,42 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     ctrlc::set_handler(move || requested.store(true, Ordering::Relaxed))
         .map_err(|e| e.to_string())?;
     let mut preview = Preview::new(options)?;
-    let result = drive(&mut preview, &stop);
+    let mut patching = Patching::new(preview.options.hotpatch);
+    let result = drive(&mut preview, &mut patching, &stop);
+    if let Err(error) = &result {
+        // Say it now: ending the patch session can wait for an unsaved preview.
+        let _ = event(&preview, "stop", "failed", error);
+    }
+    let finished = finish(&mut preview, &mut patching, &stop);
     preview.shutdown();
-    result
+    result.and(finished)
+}
+
+/// Ends the patch session without losing an unsaved preview. dx holds that app's output, so
+/// the runner stays until the preview is saved or reverted, unless it is stopped again.
+fn finish(preview: &mut Preview, patching: &mut Patching, stop: &AtomicBool) -> Result<(), String> {
+    patching.pause(preview)?;
+    stop.store(false, Ordering::Relaxed);
+    let mut told = false;
+    while patching.holds_output() && !stop.load(Ordering::Relaxed) {
+        let reason = match preview.close() {
+            Ok(true) => break,
+            Ok(false) => "It has an unsaved preview".to_owned(),
+            Err(error) => error,
+        };
+        if !std::mem::replace(&mut told, true) {
+            event(
+                preview,
+                "stop",
+                "waiting",
+                &format!(
+                    "The app is still open. {reason}. The runner stops when the app can close: save or revert the preview. Ctrl+C again stops the runner now, but then the app may exit if it prints"
+                ),
+            )?;
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+    patching.detach()
 }
 
 fn event(preview: &Preview, step: &str, outcome: &str, reason: &str) -> Result<(), String> {
@@ -122,7 +155,7 @@ fn restart(
     })
 }
 
-fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
+fn drive(preview: &mut Preview, patching: &mut Patching, stop: &AtomicBool) -> Result<(), String> {
     let mut previous = watch::snapshot(&preview.options.watch)?;
     let mut sources = policy::read(previous.keys().cloned())?;
     event(
@@ -131,7 +164,6 @@ fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
         "available",
         "Registered presentation files reload through the host without compiling Rust",
     )?;
-    let mut patching = Patching::new(preview.options.hotpatch);
     let mut patched = false;
     if patching.should_start() {
         patched = patching.start(preview, &sources, stop)?;
@@ -155,8 +187,9 @@ fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
             break;
         }
         if pending {
-            pending = !restart(preview, &mut patching, &sources, stop, &mut recovered_crash)?;
+            pending = !restart(preview, patching, &sources, stop, &mut recovered_crash)?;
         }
+        patching.release()?;
         thread::sleep(Duration::from_millis(300));
         if preview.has_app() && !preview.running()? {
             patching.disable(preview, "The app exited; patching is disabled for this run")?;
@@ -222,6 +255,5 @@ fn drive(preview: &mut Preview, stop: &AtomicBool) -> Result<(), String> {
             pending = build(preview)?;
         }
     }
-    // Stop compiler ownership before Preview::shutdown handles dirty/clean app closure.
-    patching.detach()
+    Ok(())
 }

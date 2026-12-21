@@ -80,15 +80,42 @@ pub fn owns(child: &Child, pid: u32) -> bool {
     descendants(&system, Pid::from_u32(child.id())).contains(&Pid::from_u32(pid))
 }
 
-pub fn stop_compilers(child: &mut Child, preserve: Option<Identity>) -> Result<(), String> {
-    let mut system = System::new();
-    system.refresh_processes(ProcessesToUpdate::All, true);
-    let mut owned = descendants(&system, Pid::from_u32(child.id()));
+/// The supervisor and everything it started, without the preserved app's own tree.
+fn owned_tree(system: &System, child: &Child, preserve: Option<Identity>) -> BTreeSet<Pid> {
+    let mut owned = descendants(system, Pid::from_u32(child.id()));
     if let Some(app) = preserve.filter(|p| p.alive()) {
-        for pid in descendants(&system, Pid::from_u32(app.pid)) {
+        for pid in descendants(system, Pid::from_u32(app.pid)) {
             owned.remove(&pid);
         }
     }
+    owned
+}
+
+/// Stops the builds a supervisor has started, but neither the supervisor nor the preserved
+/// app. Returns how many processes it found, so the caller can repeat until there are none.
+/// Windows console hosts are left alone: they do not compile, and the app may use one.
+pub fn stop_builds(child: &Child, preserve: Option<Identity>) -> usize {
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    let mut found = 0;
+    for pid in owned_tree(&system, child, preserve) {
+        if pid.as_u32() != child.id()
+            && let Some(process) = system.process(pid)
+            && !["conhost.exe", "OpenConsole.exe"]
+                .iter()
+                .any(|host| process.name().eq_ignore_ascii_case(host))
+        {
+            found += 1;
+            process.kill();
+        }
+    }
+    found
+}
+
+pub fn stop_compilers(child: &mut Child, preserve: Option<Identity>) -> Result<(), String> {
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    let owned = owned_tree(&system, child, preserve);
     let identities: Vec<_> = owned
         .iter()
         .filter_map(|pid| system.process(*pid).map(|p| (*pid, p.start_time())))
@@ -131,4 +158,59 @@ pub fn executable(identity: Identity) -> Option<std::path::PathBuf> {
         .filter(|p| p.start_time() == identity.start)?
         .exe()
         .map(std::path::Path::to_path_buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// A shell that runs one long command after another, like a supervisor and its compiler.
+    fn supervisor() -> Child {
+        let (shell, flag, script) = if cfg!(windows) {
+            let ping = "ping -n 60 127.0.0.1";
+            ("cmd", "/c", format!("{ping} & {ping}"))
+        } else {
+            ("sh", "-c", "sleep 60; sleep 60".to_owned())
+        };
+        Command::new(shell)
+            .args([flag, &script])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    fn build_of(child: &Child) -> Identity {
+        for _ in 0..200 {
+            let mut system = System::new();
+            system.refresh_processes(ProcessesToUpdate::All, true);
+            let build = system.processes().iter().find(|(_, p)| {
+                p.parent() == Some(Pid::from_u32(child.id()))
+                    && !p.name().eq_ignore_ascii_case("conhost.exe")
+            });
+            if let Some(found) = build.and_then(|(pid, _)| Identity::get(pid.as_u32())) {
+                return found;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the supervisor started nothing");
+    }
+
+    #[test]
+    fn stopping_builds_keeps_the_supervisor_and_the_app() {
+        let mut child = supervisor();
+        let first = build_of(&child);
+        let kept = stop_builds(&child, Some(first));
+        let app_alive = first.alive();
+        let stopped = stop_builds(&child, None);
+        let second = build_of(&child);
+        let supervisor_alive = child.try_wait().unwrap().is_none();
+        stop_compilers(&mut child, None).unwrap();
+        assert_eq!(kept, 0);
+        assert!(app_alive);
+        assert_eq!(stopped, 1);
+        assert!(!first.alive());
+        assert!(supervisor_alive);
+        assert!(!second.alive());
+    }
 }
