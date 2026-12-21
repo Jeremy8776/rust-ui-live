@@ -1,6 +1,11 @@
 //! Conservative eligibility checks. This is not a proof of arbitrary Rust patch safety.
+use super::events::shown;
 use quote::ToTokens;
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 use syn::visit_mut::{self, VisitMut};
 
 pub type Sources = BTreeMap<PathBuf, Vec<u8>>;
@@ -26,52 +31,122 @@ pub fn changes(before: &Sources, after: &Sources) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The changed files, if every change is a body-only edit inside one of the qualified
-/// source `roots`.
-pub fn patchable(
-    before: &Sources,
-    after: &Sources,
-    roots: &[PathBuf],
-) -> Result<Vec<PathBuf>, String> {
-    let changed = changes(before, after);
-    if changed.is_empty() {
-        return Ok(changed);
-    }
-    for path in &changed {
-        if !roots.iter().any(|root| path.starts_with(root))
-            || path.extension().is_none_or(|e| e != "rs")
-        {
-            return Err(format!(
-                "{} is outside the qualified Rust source",
-                path.display()
-            ));
-        }
-        let old = before.get(path).ok_or("A source file was added")?;
-        let new = after.get(path).ok_or("A source file was removed")?;
-        if shape(old)? != shape(new)? {
-            return Err(format!(
-                "Types, signatures, imports or declarations changed in {}",
-                path.display()
-            ));
-        }
-    }
-    Ok(changed)
+/// What to do with a saved change while a patch session runs.
+#[derive(Debug)]
+pub enum Verdict {
+    /// Every change is a body-only edit inside a qualified source root.
+    Patch(Vec<PathBuf>),
+    /// Valid, but it needs a rebuild and restart.
+    Ineligible(String),
+    /// Not Rust yet, usually a half-finished save. Nothing could be built from it.
+    Invalid(String),
 }
 
-fn shape(bytes: &[u8]) -> Result<String, String> {
-    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-    let mut file =
-        syn::parse_file(text).map_err(|e| format!("Rust is incomplete or invalid: {e}"))?;
-    let mut visitor = Shape { nested_item: false };
-    visitor.visit_file_mut(&mut file);
-    if visitor.nested_item {
-        return Err("Local item declarations need a rebuild".into());
+/// Judges the whole save: one invalid file means waiting, whatever else changed.
+pub fn classify(before: &Sources, after: &Sources, roots: &[PathBuf]) -> Verdict {
+    let changed = changes(before, after);
+    let mut ineligible = None;
+    for path in &changed {
+        let qualified = roots.iter().any(|root| path.starts_with(root));
+        match examine(before.get(path), after.get(path), path, qualified) {
+            Ok(()) => {}
+            Err(Refusal::Invalid(reason)) => {
+                return Verdict::Invalid(format!("{}{reason}", shown(path)));
+            }
+            Err(Refusal::Ineligible(reason)) => {
+                ineligible.get_or_insert_with(|| format!("{}: {reason}", shown(path)));
+            }
+        }
     }
-    Ok(file.to_token_stream().to_string())
+    ineligible.map_or(Verdict::Patch(changed), Verdict::Ineligible)
+}
+
+enum Refusal {
+    /// Starts with `:LINE:COLUMN: ` or `: `, to follow the path.
+    Invalid(String),
+    Ineligible(&'static str),
+}
+
+fn examine(
+    old: Option<&Vec<u8>>,
+    new: Option<&Vec<u8>>,
+    path: &Path,
+    qualified: bool,
+) -> Result<(), Refusal> {
+    let new = new.ok_or(Refusal::Ineligible("the file was removed"))?;
+    if path.extension().is_none_or(|e| e != "rs") {
+        return Err(Refusal::Ineligible("not Rust source"));
+    }
+    let old = old.map(|bytes| shape(bytes));
+    let new = match shape(new) {
+        Ok(shape) => shape,
+        // Outside the qualified roots, a file that never parsed is not this build's source
+        // (a test fixture or template), so it must not hold up every later save.
+        Err(error) if qualified || matches!(old, Some(Ok(_))) => {
+            return Err(Refusal::Invalid(error));
+        }
+        Err(_) => return Err(Refusal::Ineligible("outside the qualified Rust source")),
+    };
+    let old = match old {
+        None => return Err(Refusal::Ineligible("the file was added")),
+        Some(Err(_)) => {
+            return Err(Refusal::Ineligible(
+                "the earlier version was not valid Rust",
+            ));
+        }
+        Some(Ok(shape)) => shape,
+    };
+    if let (None, Some(error)) = (old.opaque, new.opaque) {
+        return Err(Refusal::Invalid(error));
+    }
+    if !qualified {
+        return Err(Refusal::Ineligible("outside the qualified Rust source"));
+    }
+    if old.nested_item || new.nested_item {
+        return Err(Refusal::Ineligible(
+            "an item declared inside a function needs a rebuild",
+        ));
+    }
+    if old.tokens != new.tokens {
+        return Err(Refusal::Ineligible(
+            "types, signatures, imports or declarations changed",
+        ));
+    }
+    Ok(())
+}
+
+/// A file's declarations, with function bodies emptied.
+struct FileShape {
+    tokens: String,
+    nested_item: bool,
+    /// Why a `boundaries!` block could not be read as functions.
+    opaque: Option<String>,
+}
+
+fn shape(bytes: &[u8]) -> Result<FileShape, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!(": {e}"))?;
+    let mut file = syn::parse_file(text).map_err(located)?;
+    let mut visitor = Shape {
+        nested_item: false,
+        opaque: None,
+    };
+    visitor.visit_file_mut(&mut file);
+    Ok(FileShape {
+        tokens: file.to_token_stream().to_string(),
+        nested_item: visitor.nested_item,
+        opaque: visitor.opaque,
+    })
+}
+
+/// `:LINE:COLUMN: message`, which editors and terminals link when it follows a path.
+fn located(error: syn::Error) -> String {
+    let start = error.span().start();
+    format!(":{}:{}: {error}", start.line, start.column + 1)
 }
 
 struct Shape {
     nested_item: bool,
+    opaque: Option<String>,
 }
 impl Shape {
     fn body(&mut self, block: &mut syn::Block) {
@@ -107,10 +182,14 @@ impl VisitMut for Shape {
             .segments
             .last()
             .is_some_and(|s| s.ident == "boundaries")
-            && let Ok(mut functions) = syn::parse2::<syn::File>(item.mac.tokens.clone())
         {
-            self.visit_file_mut(&mut functions);
-            item.mac.tokens = functions.to_token_stream();
+            match syn::parse2::<syn::File>(item.mac.tokens.clone()) {
+                Ok(mut functions) => {
+                    self.visit_file_mut(&mut functions);
+                    item.mac.tokens = functions.to_token_stream();
+                }
+                Err(error) => self.opaque = Some(located(error)),
+            }
         }
     }
     fn visit_trait_item_fn_mut(&mut self, item: &mut syn::TraitItemFn) {
@@ -123,14 +202,20 @@ impl VisitMut for Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn sources(files: &[(&str, &str)]) -> Sources {
+        files
+            .iter()
+            .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()))
+            .collect()
+    }
+    fn judge(old: &[(&str, &str)], new: &[(&str, &str)]) -> Verdict {
+        classify(&sources(old), &sources(new), &[PathBuf::from("src")])
+    }
     fn can_patch(old: &str, new: &str) -> bool {
-        let path = PathBuf::from("src/ui.rs");
-        patchable(
-            &BTreeMap::from([(path.clone(), old.as_bytes().to_vec())]),
-            &BTreeMap::from([(path, new.as_bytes().to_vec())]),
-            &[PathBuf::from("src")],
+        matches!(
+            judge(&[("src/ui.rs", old)], &[("src/ui.rs", new)]),
+            Verdict::Patch(_)
         )
-        .is_ok()
     }
     #[test]
     fn drawing_and_click_logic_can_change_but_layout_and_signatures_cannot() {
@@ -144,7 +229,6 @@ mod tests {
             old,
             &old.replace("&mut self", "&mut self, width: f32")
         ));
-        assert!(!can_patch(old, "incomplete Rust {"));
         assert!(!can_patch(
             old,
             &old.replace("self.count += 1;", "struct NewState { text: String }")
@@ -168,17 +252,78 @@ mod tests {
     }
 
     #[test]
+    fn a_half_finished_save_waits_and_a_valid_ineligible_edit_does_not() {
+        let old = ("src/ui.rs", "fn draw() {\n    label(1);\n}\n");
+        for (broken, line) in [
+            ("fn draw() {\n    let x = ;\n}\n", "ui.rs:2:13: "),
+            ("fn draw() {\n    label(;\n}\n", "ui.rs:"),
+        ] {
+            let Verdict::Invalid(reason) = judge(&[old], &[("src/ui.rs", broken)]) else {
+                panic!("{broken} is not valid Rust");
+            };
+            assert!(reason.contains(line), "{reason}");
+        }
+        assert!(matches!(
+            judge(
+                &[old],
+                &[("src/ui.rs", "fn draw(wide: bool) { label(1); }")]
+            ),
+            Verdict::Ineligible(_)
+        ));
+        // One invalid file holds back the whole save, even beside an ineligible edit.
+        assert!(matches!(
+            judge(
+                &[("Cargo.toml", "a"), old],
+                &[("Cargo.toml", "b"), ("src/ui.rs", "fn draw() {")]
+            ),
+            Verdict::Invalid(_)
+        ));
+        // The same inside a boundaries block, whose tokens balance but are not functions yet.
+        let block = "boundaries! { pub fn page() { label(1); } }";
+        assert!(matches!(
+            judge(
+                &[("src/ui.rs", block)],
+                &[("src/ui.rs", &block.replace("label(1)", "let x ="))]
+            ),
+            Verdict::Invalid(_)
+        ));
+    }
+
+    #[test]
+    fn a_file_that_never_parsed_outside_the_roots_does_not_hold_up_later_saves() {
+        assert!(matches!(
+            judge(
+                &[("tests/fixture.rs", "not {{ rust")],
+                &[("tests/fixture.rs", "not {{ rust either")]
+            ),
+            Verdict::Ineligible(_)
+        ));
+        // A real source file outside the roots does wait: no build could succeed.
+        assert!(matches!(
+            judge(
+                &[("core/lib.rs", "fn a() {}")],
+                &[("core/lib.rs", "fn a() {")]
+            ),
+            Verdict::Invalid(_)
+        ));
+    }
+
+    #[test]
     fn changes_outside_the_roots_added_files_and_removed_files_skip_patching() {
-        let old = BTreeMap::from([(PathBuf::from("lib/ui.rs"), b"fn draw() {}".to_vec())]);
-        let new = BTreeMap::from([(
-            PathBuf::from("lib/ui.rs"),
-            b"fn draw() { draw_button(); }".to_vec(),
-        )]);
+        let old = sources(&[("lib/ui.rs", "fn draw() {}")]);
+        let new = sources(&[("lib/ui.rs", "fn draw() { draw_button(); }")]);
         let (app, library) = (PathBuf::from("src"), PathBuf::from("lib"));
-        assert!(patchable(&old, &new, std::slice::from_ref(&app)).is_err());
+        let patches = |before: &Sources, after: &Sources, roots: &[PathBuf]| {
+            matches!(classify(before, after, roots), Verdict::Patch(_))
+        };
+        assert!(!patches(&old, &new, std::slice::from_ref(&app)));
         // A library crate's source can be a qualified root beside the binary's.
-        assert!(patchable(&old, &new, &[app, library.clone()]).is_ok());
-        assert!(patchable(&BTreeMap::new(), &new, std::slice::from_ref(&library)).is_err());
-        assert!(patchable(&old, &BTreeMap::new(), &[library]).is_err());
+        assert!(patches(&old, &new, &[app, library.clone()]));
+        assert!(!patches(
+            &Sources::new(),
+            &new,
+            std::slice::from_ref(&library)
+        ));
+        assert!(!patches(&old, &Sources::new(), &[library]));
     }
 }

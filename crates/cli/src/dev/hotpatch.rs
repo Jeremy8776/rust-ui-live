@@ -4,9 +4,10 @@ use super::{
     lock,
     options::Options,
     owned::{self, Identity},
-    policy::{self, Sources},
+    policy::{self, Sources, Verdict},
 };
-use rust_ui_live_core::{Operation, SessionInfo, call};
+use crate::frame;
+use rust_ui_live_core::{FrameInfo, Operation, SessionInfo, call};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -159,18 +160,21 @@ impl HotSession {
         Err("Hot-patch startup did not produce a verified app frame".into())
     }
 
-    pub fn update(
+    pub fn classify(&self, before: &Sources, after: &Sources) -> Verdict {
+        policy::classify(before, after, &self.roots)
+    }
+
+    /// Compiles and loads an eligible edit. Returns what it did to the captured pixels. Any
+    /// error is a failure of the patch backend, not of the edit's eligibility.
+    pub fn apply(
         &mut self,
         options: &Options,
-        before: &Sources,
+        changed: Vec<PathBuf>,
         after: &Sources,
         stop: &AtomicBool,
-    ) -> Result<(), String> {
-        let changed = policy::patchable(before, after, &self.roots)?;
+    ) -> Result<String, String> {
         let session = options.run_dir.join("session.json");
-        let previous = call(&session, Operation::Inspect, None, BTreeMap::new())?
-            .frame
-            .ok_or("Host cannot acknowledge code updates")?;
+        let previous = baseline(&session)?;
         let offset = fs::metadata(&self.log).map_err(|e| e.to_string())?.len() as usize;
         for path in changed {
             let relative = path.strip_prefix(&self.source).map_err(|e| e.to_string())?;
@@ -190,7 +194,7 @@ impl HotSession {
                 && frame.meta.patch > previous.meta.patch
                 && frame.seq > previous.seq
             {
-                return Ok(());
+                return Ok(pixels(frame, previous));
             }
             if self.failed_since(offset) {
                 return Err("Patch compilation failed; see hotpatch.log".into());
@@ -224,6 +228,34 @@ impl Drop for HotSession {
         if !self.stopped {
             let _ = self.detach();
         }
+    }
+}
+
+/// The frame to compare a patch with. A fresh capture keeps typing and clicks made since the
+/// last stored frame out of the comparison; a host that does not answer in time still has
+/// that stored frame.
+fn baseline(session: &Path) -> Result<FrameInfo, String> {
+    let stored = call(session, Operation::Inspect, None, BTreeMap::new())?
+        .frame
+        .ok_or("Host cannot acknowledge code updates")?;
+    let asked = call(session, Operation::Capture, None, BTreeMap::new()).is_ok_and(|r| r.ok);
+    if asked && let Ok(fresh) = frame::wait(session, Some(stored.seq), Duration::from_secs(2)) {
+        return Ok(fresh);
+    }
+    Ok(stored)
+}
+
+/// Compares the acknowledged frame with the one from before the edit, not with whichever
+/// frame the host stored last.
+fn pixels(after: FrameInfo, before: FrameInfo) -> String {
+    let pair = FrameInfo {
+        previous: Some(before.path),
+        ..after
+    };
+    match frame::compare(&pair) {
+        Ok((Some(diff), _)) => frame::describe(&diff),
+        Ok((None, _)) => "Pixels not compared: the earlier frame is no longer stored".into(),
+        Err(error) => format!("Pixels not compared: {error}"),
     }
 }
 
