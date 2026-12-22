@@ -5,7 +5,9 @@
 //! - a valid edit that cannot be patched: pause, rebuild, start a new session;
 //! - a failure of the backend itself: disable patching for the run.
 //!
-//! A session owns a compiler tree. It is always stopped before the caller runs Cargo.
+//! A session owns a compiler tree. Its builds are always ended before the caller runs Cargo.
+//! dx itself is then left idle until its app has closed: it holds the other end of the app's
+//! stdout and stderr, so stopping it makes the app's next `println!` panic.
 use super::{
     event,
     hotpatch::HotSession,
@@ -16,11 +18,14 @@ use std::{sync::atomic::AtomicBool, time::Duration};
 
 pub struct Patching {
     session: Option<HotSession>,
+    /// The session no longer patches. It only keeps its app's output open.
+    idle: bool,
     wanted: bool,
 }
 
 /// What the runner does after a save.
 pub enum Next {
+    /// The app runs the saved code.
     Applied,
     /// Keep the app, the session and the last accepted sources.
     Wait,
@@ -31,13 +36,14 @@ impl Patching {
     pub fn new(wanted: bool) -> Self {
         Self {
             session: None,
+            idle: false,
             wanted,
         }
     }
 
-    /// Patching is enabled for this run and no session is running yet.
+    /// Patching is enabled for this run and no session is patching.
     pub fn should_start(&self) -> bool {
-        self.wanted && self.session.is_none()
+        self.wanted && (self.session.is_none() || self.idle)
     }
 
     /// Starts a session, which builds and launches the app itself. No app may be running.
@@ -48,6 +54,7 @@ impl Patching {
         sources: &Sources,
         stop: &AtomicBool,
     ) -> Result<bool, String> {
+        self.detach()?;
         event(
             preview,
             "hotpatch",
@@ -88,7 +95,7 @@ impl Patching {
         after: &Sources,
         stop: &AtomicBool,
     ) -> Result<Next, String> {
-        let Some(session) = &mut self.session else {
+        let Some(session) = self.session.as_mut().filter(|_| !self.idle) else {
             return Ok(Next::Rebuild);
         };
         match session.classify(before, after) {
@@ -108,8 +115,17 @@ impl Patching {
                     "paused",
                     &format!("This edit needs a restart; patching resumes after it. {reason}"),
                 )?;
-                self.detach()?;
+                self.pause(preview)?;
                 Ok(Next::Rebuild)
+            }
+            Verdict::Unchanged => {
+                event(
+                    preview,
+                    "hotpatch",
+                    "unchanged",
+                    "Only comments or spacing changed, so there is nothing to compile",
+                )?;
+                Ok(Next::Applied)
             }
             Verdict::Patch(changed) => {
                 match session.apply(&preview.options, changed, after, stop) {
@@ -135,11 +151,49 @@ impl Patching {
     pub fn disable(&mut self, preview: &Preview, reason: &str) -> Result<(), String> {
         self.wanted = false;
         event(preview, "hotpatch", "fallback", reason)?;
+        self.pause(preview)
+    }
+
+    /// Ends all patch builds, so that Cargo can run. dx stays while its app does.
+    pub fn pause(&mut self, preview: &Preview) -> Result<(), String> {
+        let Some(session) = self.session.as_mut().filter(|_| !self.idle) else {
+            return Ok(());
+        };
+        self.idle = session.idle()?;
+        if self.idle {
+            return Ok(());
+        }
+        if session.app_alive() {
+            event(
+                preview,
+                "hotpatch",
+                "stopped",
+                "The patch compiler did not become idle, so it was stopped. The app's output is closed, and the app may exit if it prints",
+            )?;
+        }
         self.detach()
     }
 
-    /// Stops the compiler tree and leaves the app running.
+    pub fn has_session(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// Whether stopping dx now would close the output of an app that still runs.
+    pub fn holds_output(&self) -> bool {
+        self.idle && self.session.as_ref().is_some_and(HotSession::app_alive)
+    }
+
+    /// Stops an idle dx once its app has closed. Call it on every tick.
+    pub fn release(&mut self) -> Result<(), String> {
+        if self.idle && !self.holds_output() {
+            return self.detach();
+        }
+        Ok(())
+    }
+
+    /// Stops dx and its builds. Close the app first: see the module comment.
     pub fn detach(&mut self) -> Result<(), String> {
+        self.idle = false;
         match self.session.take() {
             Some(mut session) => session.detach(),
             None => Ok(()),

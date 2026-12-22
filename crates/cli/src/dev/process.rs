@@ -146,8 +146,13 @@ impl Preview {
         Err("Preview did not close in time; leaving its process intact".into())
     }
 
-    /// Closes the owned app so that a patch session can launch its own. `false` means an
-    /// unsaved preview keeps it open; the caller asks again later.
+    /// The runner is ending and reports an unsaved preview itself: no restart is deferred.
+    pub fn stopping(&mut self) {
+        self.deferred = true;
+    }
+
+    /// Closes the owned app, before a patch session launches its own or the runner ends.
+    /// `false` means an unsaved preview keeps it open; the caller asks again later.
     pub fn close(&mut self) -> Result<bool, String> {
         let closed = self.stop_child()?;
         if closed {

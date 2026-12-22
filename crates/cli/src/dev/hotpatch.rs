@@ -28,6 +28,12 @@ const QUALIFIED: [(&str, &[&str]); 2] = [
     ),
 ];
 
+/// How long dx must have no build running before it counts as idle: after it logged the end
+/// of its last build, and without that message (it starts no build for an edit it sees no change in).
+const QUIET: Duration = Duration::from_millis(300);
+const QUIET_UNLOGGED: Duration = Duration::from_secs(3);
+const IDLE_LIMIT: Duration = Duration::from_secs(10);
+
 pub struct HotSession {
     child: Child,
     pub app: Option<Identity>,
@@ -35,6 +41,8 @@ pub struct HotSession {
     roots: Vec<PathBuf>,
     snapshot: PathBuf,
     log: PathBuf,
+    /// Log length when source was last written to the snapshot, which makes dx build.
+    asked: Option<usize>,
     stopped: bool,
 }
 
@@ -87,7 +95,15 @@ impl HotSession {
             .features
             .as_ref()
             .map_or_else(|| "hotpatch".to_owned(), |f| format!("hotpatch,{f}"));
-        let child = Command::new(&options.dx)
+        let mut command = Command::new(&options.dx);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NEW_PROCESS_GROUP, as for a natively launched app. Otherwise Ctrl+C in the
+            // runner's terminal also reaches dx and the app, and ends an unsaved preview.
+            command.creation_flags(0x0000_0200);
+        }
+        let child = command
             .current_dir(&snapshot)
             .args([
                 "serve",
@@ -119,6 +135,7 @@ impl HotSession {
             source,
             snapshot,
             log,
+            asked: None,
             stopped: false,
         })
     }
@@ -176,6 +193,7 @@ impl HotSession {
         let session = options.run_dir.join("session.json");
         let previous = baseline(&session)?;
         let offset = fs::metadata(&self.log).map_err(|e| e.to_string())?.len() as usize;
+        self.asked = Some(offset);
         for path in changed {
             let relative = path.strip_prefix(&self.source).map_err(|e| e.to_string())?;
             fs::write(self.snapshot.join(relative), &after[&path]).map_err(|e| e.to_string())?;
@@ -207,11 +225,39 @@ impl HotSession {
         Err("Patch was not acknowledged by the app before the timeout".into())
     }
 
-    fn failed_since(&self, offset: usize) -> bool {
+    fn log_since(&self, offset: usize) -> String {
         let bytes = fs::read(&self.log).unwrap_or_default();
-        dx_failed(&String::from_utf8_lossy(
-            bytes.get(offset..).unwrap_or_default(),
-        ))
+        String::from_utf8_lossy(bytes.get(offset..).unwrap_or_default()).into_owned()
+    }
+
+    fn failed_since(&self, offset: usize) -> bool {
+        dx_failed(&self.log_since(offset))
+    }
+
+    pub fn app_alive(&self) -> bool {
+        self.app.is_some_and(Identity::alive)
+    }
+
+    /// Ends dx's own builds and leaves dx running without work, so that the app's output pipes
+    /// stay open while Cargo runs. Idle dx builds only when its snapshot changes, and only
+    /// `apply` changes that. `false` if dx did not become idle; the caller must then stop it.
+    pub fn idle(&mut self) -> Result<bool, String> {
+        let deadline = Instant::now() + IDLE_LIMIT;
+        let mut quiet = Instant::now();
+        while Instant::now() < deadline {
+            if !self.app_alive() || self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                return Ok(false);
+            }
+            if owned::stop_builds(&self.child, self.app) > 0 {
+                quiet = Instant::now();
+            }
+            let ended = self.asked.is_none_or(|at| dx_ended(&self.log_since(at)));
+            if quiet.elapsed() >= if ended { QUIET } else { QUIET_UNLOGGED } {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(false)
     }
 
     pub fn detach(&mut self) -> Result<(), String> {
@@ -264,20 +310,40 @@ fn pixels(after: FrameInfo, before: FrameInfo) -> String {
 /// dx's own messages count, and only directly after that prefix.
 fn dx_failed(log: &str) -> bool {
     log.lines().any(|line| {
-        let line = plain(line);
-        let Some((time, message)) = line.trim_start().split_once(" ERROR ") else {
-            return false;
-        };
-        time.strip_suffix('s')
-            .is_some_and(|t| t.parse::<f64>().is_ok())
-            && [
+        message(&plain(line), " ERROR ").is_some_and(|text| {
+            [
                 "Build failed: ",
                 "Failed to hot-patch app: ",
                 "Failed to open app: ",
             ]
             .iter()
-            .any(|own| message.starts_with(own))
+            .any(|own| text.starts_with(own))
+        })
     })
+}
+
+/// Whether the last build that dx reported on has ended, well or badly. After some patch
+/// failures dx starts a full rebuild by itself, which is a new build.
+fn dx_ended(log: &str) -> bool {
+    let mut ended = false;
+    for line in log.lines() {
+        let line = plain(line);
+        if let Some(text) = message(&line, " ERROR ") {
+            ended |=
+                text.starts_with("Build failed: ") || text.starts_with("Failed to hot-patch app: ");
+        } else if let Some(text) = message(&line, "  INFO ") {
+            ended |= text.starts_with("Hot-patching: ") && text.contains(" took ");
+            ended &= !text.starts_with("Starting full rebuild: ");
+        }
+    }
+    ended
+}
+
+/// The text after dx's `12.34s LEVEL ` prefix, from a line without colours.
+fn message<'a>(line: &'a str, level: &str) -> Option<&'a str> {
+    let (time, text) = line.trim_start().split_once(level)?;
+    time.strip_suffix('s')?.parse::<f64>().ok()?;
+    Some(text)
 }
 
 /// Removes terminal colour sequences (`ESC [ ... m`).
@@ -334,5 +400,22 @@ mod tests {
         ] {
             assert!(!dx_failed(app_output), "{app_output}");
         }
+    }
+
+    #[test]
+    fn a_dx_build_has_ended_only_when_dx_says_so_and_started_no_other() {
+        let patched =
+            " 11.75s  INFO Hot-patching: \u{1b}[32mui\\src\\live.rs\u{1b}[0m took 1799ms\n";
+        let failed = "  9.37s ERROR \u{1b}[31mBuild failed\u{1b}[0m: Failed to replay 'ui'\n";
+        let rejected = "  9.37s ERROR Failed to hot-patch app: no cache\n";
+        let rebuild = "  9.37s  INFO Starting full rebuild: no cache\n";
+        let app = " 11.75s  INFO app stdout\n 11.75s ERROR app stderr\n";
+        assert!(!dx_ended(""));
+        assert!(!dx_ended(app));
+        for ended in [patched, failed, rejected] {
+            assert!(dx_ended(&format!("{app}{ended}{app}")), "{ended}");
+        }
+        assert!(!dx_ended(&format!("{rejected}{rebuild}{app}")));
+        assert!(dx_ended(&format!("{rejected}{rebuild}{app}{failed}")));
     }
 }

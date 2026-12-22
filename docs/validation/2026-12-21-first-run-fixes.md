@@ -54,6 +54,6 @@ The first run of the new `hotpatch` lint step found a dead-code warning in the `
 
 ## Found and left open
 
-- An app that prints to stdout or stderr exits within about half a second when its patch compiler is stopped, because dx holds the pipes. The unmodified runner does the same. An unsaved preview in such an app is lost.
+- An app that prints to stdout or stderr exits within about half a second when its patch compiler is stopped, because dx holds the pipes. The unmodified runner does the same. An unsaved preview in such an app is lost. Fixed later the same day: see [the record](2026-12-21-app-output.md).
 - `serde` is pinned to the yanked 1.0.229. A project that adds these crates without a lock file that already has that version cannot resolve them.
 - Starting the first patch session has a fixed 90 second limit. A cold build took 31 seconds here; a slower machine or larger app could exceed it.
