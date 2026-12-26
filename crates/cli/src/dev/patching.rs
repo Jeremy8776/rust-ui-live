@@ -14,7 +14,11 @@ use super::{
     policy::{Sources, Verdict},
     process::Preview,
 };
-use std::{sync::atomic::AtomicBool, time::Duration};
+use std::{
+    sync::atomic::AtomicBool,
+    thread,
+    time::{Duration, Instant},
+};
 
 pub struct Patching {
     session: Option<HotSession>,
@@ -98,7 +102,7 @@ impl Patching {
         let Some(session) = self.session.as_mut().filter(|_| !self.idle) else {
             return Ok(Next::Rebuild);
         };
-        match session.classify(before, after) {
+        match HotSession::classify(&preview.options, before, after) {
             Verdict::Invalid(reason) => {
                 event(
                     preview,
@@ -205,6 +209,15 @@ impl Patching {
 /// silently changes nothing. A host without a boundary report is not an error.
 fn boundaries(preview: &Preview) -> Result<(), String> {
     let path = preview.options.run_dir.join("boundaries.json");
+    // The app has drawn a frame, so a host that reports has reached its first boundary. Do not
+    // hold up the first save for one that does not.
+    let drawn = Instant::now();
+    while !path.exists() {
+        if drawn.elapsed() >= Duration::from_millis(500) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
     let Ok(report) = crate::boundaries::wait(&path, Duration::from_secs(5)) else {
         return Ok(());
     };

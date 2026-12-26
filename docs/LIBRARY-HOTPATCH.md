@@ -63,11 +63,22 @@ rust_ui_live_hot::connect(move || ctx.request_repaint());
 rust_ui_live_hot::report_boundaries_to(run_dir.join("boundaries.json")); // optional
 ```
 
-Then run the app with dx:
+Then run the app with the Rust UI Live runner. It patches what it safely can, and rebuilds and restarts for the rest:
 
 ```sh
-dx serve --hot-patch --features live
+rust-ui-live dev --manifest-path path/to/Cargo.toml --package my-app \
+  --experimental-hotpatch --patch-root path/to/ui/src --patch-features live \
+  -- --live-session {session}
 ```
+
+- `--patch-root` names a source directory whose function bodies may be patched. Repeat it for more directories. Edits anywhere else rebuild and restart.
+- `--patch-features` adds Cargo features to patch builds only. If the app needs the feature to open its session at all, use `--features` instead, so that a normal rebuild has it too.
+- `--live-session {session}` stands for your app's own argument. The app must open a Rust UI Live session at that path and capture frames ([integration](INTEGRATION.md)). The runner accepts a patch only when it sees a new frame.
+- `--patch-timeout-ms` limits how long the app may take to show a patch. Compile time does not count, for a patch or for the first build.
+
+The runner builds a private copy of the app's whole Cargo workspace. So a dependency written as a relative path to a folder outside the workspace is not supported: use an absolute path or a Git dependency. Links inside the workspace, and run directories with spaces in their path, are not supported either. In each case the runner says so and uses rebuild and restart.
+
+You can also run dx yourself with `dx serve --hot-patch --features live`, without the runner's checks and fallback.
 
 ## 4. Check the boundaries
 
@@ -95,6 +106,7 @@ rust-ui-live frame --session RUN/session.json --after SEQ
 
 - A struct, enum or function signature changed. New code would read old state with the wrong layout.
 - A file, dependency, Cargo feature or `build.rs` changed.
+- An item declared inside a function (a `const`, `use`, `enum` or inner `fn`) changed. An unchanged one does not matter.
 - The edit is not under any boundary, or it is in a crate outside the workspace.
 - The edit is in the shell above the first boundary, such as `main` or window setup.
 

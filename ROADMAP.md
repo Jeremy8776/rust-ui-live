@@ -44,7 +44,9 @@ See [validation](docs/validation/2026-12-03-v01.md), [integration](docs/INTEGRAT
 - [x] Conservative syntax gate routes declared type/signature changes around patching in the managed sample.
 - [ ] Broader ABI/state compatibility qualification; the syntax gate is not a memory-safety proof.
 - [x] Hot-patch UI code in a library crate on the Windows egui library sample: exported boundaries, a startup check for unpatchable ones, and pixel-diff proof. See the [guide](docs/LIBRARY-HOTPATCH.md) and [record](docs/validation/2026-12-06-library-boundaries.md).
+- [x] Hot-patch any configured Windows egui app from the managed runner (`--patch-root`), run on a private copy of the launcher with its mock backend ([record](docs/validation/2026-12-26-configured-apps.md)).
 - [ ] Move a real application's UI library (the launcher) to `rust-ui-live-hot` and qualify dependency changes, other platforms and large PDBs.
+- [ ] Shorten the restart of a large app after an edit that cannot be patched: it now builds twice, once with Cargo and once with dx.
 - [ ] Add a real Iced source hot-reload path and qualify state preservation; connect native framework tooling where appropriate.
 - [ ] Additional adapters with per-platform capability tests; broad Rust GUI coverage is the goal, not a current claim.
 - [ ] Signed packaging and package publication, separately approved.

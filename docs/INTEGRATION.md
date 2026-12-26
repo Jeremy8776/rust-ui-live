@@ -11,7 +11,8 @@ The core is independent of GUI types. Integrate it once, expose explicit present
 5. In the UI loop, read `runtime.snapshot()` and map values onto actual framework styles/layout. Keep app state separate.
 6. Notify the framework to redraw through `wake`. egui uses `Context::request_repaint`; the Iced example uses its normal subscription loop.
 7. Optionally report layout/view metadata through `runtime.record_observation`, including the snapshot revision used by that pass.
-8. Consume `runtime.close_requested()` if exposing the close command, and drop the runtime on normal shutdown.
+8. For code hot-patching, also capture frames: after drawing, on the first frame, after each patch and when `runtime.take_capture_request()` is true, pass the pixels to `runtime.record_frame`. The egui sample's [capture.rs](../examples/egui-preview/src/capture.rs) does this. The runner accepts a patch only when it sees a newer frame.
+9. Consume `runtime.close_requested()` if exposing the close command, and drop the runtime on normal shutdown.
 
 The examples' nine-property schema and fixtures live in `rust-ui-live-sample`; real applications should define their own registry. A full theme model can be supplied through a host adapter rather than duplicated in the core.
 
@@ -35,11 +36,11 @@ For a host that accepts the same options as the examples:
 rust-ui-live dev --manifest-path /path/to/Cargo.toml --package my-preview --watch /path/to/shared-ui -- --config /path/to/live.json --session "{session}" --status-file "{state}" --restore-state "{state}"
 ```
 
-Repeat `--watch` when multiple source roots matter. Directory watches include Rust, TOML, TSV and shader files; explicitly watch other assets, for example `--watch /path/to/defaults.json`. Generated `target`, `.git`, `.local`, `.worktrees` and `node_modules` directories are skipped. Ordinary live JSON files do not trigger a compile.
+Repeat `--watch` when multiple source roots matter. Directory watches include Rust, TOML, TSV and shader files; explicitly watch other assets, for example `--watch /path/to/defaults.json`. Generated `target`, `.git`, `.local`, `.worktrees`, `.claude` and `node_modules` directories are skipped. Ordinary live JSON files do not trigger a compile.
 
 Arguments after `--` are passed directly to the host, with native absolute paths substituted for `{session}`, `{state}` and `{run}`. No shell interprets them. Only `{session}` is required. State-file format and restoration belong to the host; these option names are examples, not universal GUI APIs. Use a separate run directory for each development process. A lock or session manifest left by a process that no longer runs is replaced at startup, together with an old stop file. A live runner or app is never taken over.
 
-The default backend does not hot-patch Rust instructions. An opt-in managed Windows egui sample adapter now tries eligible code patches before rebuilding; unsupported custom hosts fall through to rebuild/restart. See [decision 0004](decisions/0004-ordered-live-update-fallbacks.md). General applications need their own state-restoration policy and lifecycle integration. Do not point the example runner at installed products or claim that restarting an arbitrary host preserves its documents.
+The default backend does not hot-patch Rust instructions. On Windows, `--experimental-hotpatch` with `--patch-root` tries eligible code patches first, for the samples and for your own egui app ([guide](LIBRARY-HOTPATCH.md)). Everything else falls through to rebuild/restart. See [decision 0004](decisions/0004-ordered-live-update-fallbacks.md). General applications need their own state-restoration policy and lifecycle integration. Do not point the example runner at installed products or claim that restarting an arbitrary host preserves its documents.
 
 The [ArtCraft Launcher trial](../integrations/craft-launcher/README.md) hosts an existing UI crate without changing its source or installation behaviour.
 
