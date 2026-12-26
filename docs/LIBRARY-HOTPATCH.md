@@ -102,7 +102,7 @@ rust-ui-live frame --session RUN/session.json --after SEQ
 
 - **No `thread_local!`.** On Windows, a thread-local reached by patched code crashes the patch library. Use a `static` atomic, or state owned by the app and passed in.
 - **Do not keep state in a `static` of the UI crate.** Patched code gets its own copy. Keep state in the struct the shell owns.
-- **Keep stack frames small.** Patched functions with frames over 4 KiB crash on Windows ([decision 0002](decisions/0002-code-hotpatch-and-frame-verification.md)). Set `opt-level = 1` for the UI crate in `[profile.dev.package.NAME]`.
+- **Keep stack frames small.** With the released dx (0.7.12 and earlier), patched functions with frames over 4 KiB crash on Windows. A [locally built dx with a one-line fix](validation/2026-12-26-windows-stack-frames.md) does not have this limit. Set `opt-level = 1` for the UI crate in `[profile.dev.package.NAME]`.
 - **Pass function pointers, never closures**, if you use `rust_ui_live_hot::call` for a boundary held as a pointer. That form is not exported for you: read the startup check.
 
 ## Try it

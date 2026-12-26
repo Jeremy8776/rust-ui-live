@@ -37,7 +37,9 @@ See [validation](docs/validation/2026-12-03-v01.md), [integration](docs/INTEGRAT
 - [x] Evaluate subsecond hot-patching on the egui sample: prototype and measurements in [decision 0002](docs/decisions/0002-code-hotpatch-and-frame-verification.md).
 - [x] App-captured frames with pixel diffs after each change (egui).
 - [x] Managed opt-in Windows egui `dx serve` adapter with compiler snapshot, captured-frame acknowledgement and rebuild fallback.
-- [ ] Resolve the Windows `__chkstk` backend failure and add Iced capture.
+- [x] Find and test a fix for the Windows `__chkstk` backend failure, in a locally built dx ([record](docs/validation/2026-12-26-windows-stack-frames.md)).
+- [ ] Move to a released dx that contains that fix, then review the `opt-level = 1` workaround.
+- [ ] Add Iced capture.
 - [x] Ordered native runner with explicit patch/rebuild choices, decision logs, initial-build recovery, bounded startup recovery and last-verified executable fallback.
 - [x] Conservative syntax gate routes declared type/signature changes around patching in the managed sample.
 - [ ] Broader ABI/state compatibility qualification; the syntax gate is not a memory-safety proof.

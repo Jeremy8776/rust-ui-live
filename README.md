@@ -34,7 +34,7 @@ cargo install dioxus-cli@0.7.11 --locked -j 8 --features disable-telemetry,no-do
 
 Eligible function-body and drawing edits can update the same running process. Changed Rust still compiles. The managed runner checks eligibility before passing an edit to the patcher, and requires a newer captured frame to acknowledge the update. It then reports how many pixels changed and where. Zero is normal for a logic-only edit; after a drawing edit it means the change did not reach the screen.
 
-This adapter is experimental and currently qualified only for the Windows egui samples. Declared type/signature changes, edits outside a sample's own source and unsupported cases use rebuild/restart. The syntax check is not a memory-safety proof; the Windows stack-probe issue and broader patch safety remain open. See [the procedure and limits](docs/decisions/0004-ordered-live-update-fallbacks.md).
+This adapter is experimental and currently qualified only for the Windows egui samples. Declared type/signature changes, edits outside a sample's own source and unsupported cases use rebuild/restart. The syntax check is not a memory-safety proof; broader patch safety remains open. The released dx also crashes on Windows when a patched function has a stack frame over 4 KiB; a [tested local fix](docs/validation/2026-12-26-windows-stack-frames.md) is available. See [the procedure and limits](docs/decisions/0004-ordered-live-update-fallbacks.md).
 
 ### UI in a library crate
 
