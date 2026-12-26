@@ -5,7 +5,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use sysinfo::{Pid, ProcessesToUpdate, System};
+use sysinfo::{Pid, Process, ProcessesToUpdate, System};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Identity {
@@ -91,25 +91,43 @@ fn owned_tree(system: &System, child: &Child, preserve: Option<Identity>) -> BTr
     owned
 }
 
+/// The processes a supervisor has started, without itself and the preserved app.
+/// Windows console hosts are left out: they do not compile, and the app may use one.
+fn builds<'a>(
+    system: &'a System,
+    child: &Child,
+    preserve: Option<Identity>,
+) -> impl Iterator<Item = &'a Process> {
+    let supervisor = child.id();
+    owned_tree(system, child, preserve)
+        .into_iter()
+        .filter(move |pid| pid.as_u32() != supervisor)
+        .filter_map(|pid| system.process(pid))
+        .filter(|process| {
+            !["conhost.exe", "OpenConsole.exe"]
+                .iter()
+                .any(|host| process.name().eq_ignore_ascii_case(host))
+        })
+}
+
+/// Whether the supervisor has Cargo or rustc running. Its other processes do not count: one
+/// may be an app that never opens its session, which must not look like a long build.
+pub fn compiling(child: &Child) -> bool {
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    builds(&system, child, None).any(|process| {
+        std::path::Path::new(process.name())
+            .file_stem()
+            .is_some_and(|name| name == "cargo" || name == "rustc")
+    })
+}
+
 /// Stops the builds a supervisor has started, but neither the supervisor nor the preserved
 /// app. Returns how many processes it found, so the caller can repeat until there are none.
-/// Windows console hosts are left alone: they do not compile, and the app may use one.
 pub fn stop_builds(child: &Child, preserve: Option<Identity>) -> usize {
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
-    let mut found = 0;
-    for pid in owned_tree(&system, child, preserve) {
-        if pid.as_u32() != child.id()
-            && let Some(process) = system.process(pid)
-            && !["conhost.exe", "OpenConsole.exe"]
-                .iter()
-                .any(|host| process.name().eq_ignore_ascii_case(host))
-        {
-            found += 1;
-            process.kill();
-        }
-    }
-    found
+    builds(&system, child, preserve).map(Process::kill).count()
 }
 
 pub fn stop_compilers(child: &mut Child, preserve: Option<Identity>) -> Result<(), String> {
@@ -200,12 +218,17 @@ mod tests {
     fn stopping_builds_keeps_the_supervisor_and_the_app() {
         let mut child = supervisor();
         let first = build_of(&child);
+        let compiling = compiling(&child);
         let kept = stop_builds(&child, Some(first));
         let app_alive = first.alive();
         let stopped = stop_builds(&child, None);
         let second = build_of(&child);
         let supervisor_alive = child.try_wait().unwrap().is_none();
         stop_compilers(&mut child, None).unwrap();
+        assert!(
+            !compiling,
+            "an app that is not a compiler looked like a build"
+        );
         assert_eq!(kept, 0);
         assert!(app_alive);
         assert_eq!(stopped, 1);

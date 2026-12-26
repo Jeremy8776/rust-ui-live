@@ -7,6 +7,14 @@ use std::{
 
 pub type Stamp = BTreeMap<PathBuf, (SystemTime, u64)>;
 
+/// A directory that holds build output, tools, version control or other checkouts, by name.
+pub fn generated(directory: &Path) -> bool {
+    matches!(
+        directory.file_name().and_then(|s| s.to_str()),
+        Some("target" | ".git" | ".local" | ".worktrees" | ".claude" | "node_modules")
+    )
+}
+
 pub fn snapshot(paths: &[PathBuf]) -> Result<Stamp, String> {
     let mut result = BTreeMap::new();
     for path in paths {
@@ -25,12 +33,7 @@ fn visit(path: &Path, explicit: bool, out: &mut Stamp) -> std::io::Result<()> {
         return Ok(());
     }
     if metadata.is_dir() {
-        if !explicit
-            && matches!(
-                path.file_name().and_then(|s| s.to_str()),
-                Some("target" | ".git" | ".local" | ".worktrees" | "node_modules")
-            )
-        {
+        if !explicit && generated(path) {
             return Ok(());
         }
         for item in fs::read_dir(path)? {

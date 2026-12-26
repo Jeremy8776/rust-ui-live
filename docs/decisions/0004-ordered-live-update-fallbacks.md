@@ -29,7 +29,7 @@ The runner owns the patch supervisor and compiler descendants. Before starting a
 
 - `--experimental-hotpatch` enables the adapter. Default execution and `--restart-only` use the native rebuild path.
 - Update, 6 December 2026: the adapter also covers the `egui-library` sample, whose UI is in a library crate, and bodies inside a `rust_ui_live_hot::boundaries!` block count as function bodies. See the [record](../validation/2026-12-06-library-boundaries.md).
-- The adapter currently targets the Windows egui sample and the measured dx 0.7 CLI. It does not provide universal application/library support. Missing tools and unsupported host/platform combinations fall through automatically.
+- (Superseded 26 December 2026 for other Windows egui apps, see the third update.) The adapter currently targets the Windows egui sample and the measured dx 0.7 CLI. It does not provide universal application/library support. Missing tools and unsupported host/platform combinations fall through automatically.
 - DX 0.7 splits app arguments on whitespace. The adapter declines paths/arguments requiring quoting and uses native rebuild instead. It uses locked offline builds and one Cargo build process at a time, with eight jobs.
 - The syntax gate catches declared structural changes; it is not an ABI or memory-safety proof. Macro expansion, retained closure/local state and the Windows stack-probe issue still require backend qualification. The opt-in flag remains necessary.
 - A failed patch disables that backend for the remainder of the run. A fresh run can try it again. This prevents repeatedly retrying a failed backend on every save. See the update below for what no longer counts as a failure.
@@ -71,5 +71,17 @@ dx holds the other end of the app's stdout and stderr. Stopping dx made the next
 The cost is one idle dx process while a restart is deferred or a build is broken. Killing the runner itself still leaves dx running, as before.
 
 See the [record](../validation/2026-12-21-app-output.md).
+
+## Third update, 26 December 2026: any configured app
+
+The adapter had a fixed list of two sample packages and copied only this repository's folders. Now `--patch-root` names the source directories whose bodies may be patched and `--patch-features` adds Cargo features to patch builds. The samples use the same path with preset values.
+
+- **Explicit, not guessed.** Without `--patch-root`, a custom app is rebuilt and restarted, as before. The runner cannot tell which code runs under a boundary.
+- **The snapshot is the whole Cargo workspace**, as `cargo metadata` reports it, without build output, tools, version control and the run directory. A build may read any file, so a shorter list would fail in ways that are hard to explain. Copied files keep their times on Windows, so a new session compiles only what changed.
+- **Refused with a reason:** a patch root outside the workspace, a relative path dependency that leaves the workspace, and a link inside it. These use rebuild and restart.
+- **Compile time does not count against a limit.** The start limit was 90 seconds and the patch limit 15 seconds, whatever dx was doing. A real app's first build takes minutes, and one patch can compile for more than 10 seconds. Both limits now count only time without Cargo or rustc running under dx. An app that never opens its session still reaches the limit.
+- **Items inside functions.** An edit was refused if its file had any item declared inside a function. That is common in real code. Now only a change to such an item is refused.
+
+The cost: a compiler that hangs is not timed out. Stop the runner in that case. See the [record](../validation/2026-12-26-configured-apps.md).
 
 See [validation](../validation/2026-12-03-ordered-fallbacks.md) and [the live workflow](../LIVE-WORKFLOW.md).

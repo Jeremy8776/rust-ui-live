@@ -9,6 +9,7 @@ mod owned;
 mod patching;
 mod policy;
 mod process;
+mod snapshot;
 mod watch;
 
 use options::Options;

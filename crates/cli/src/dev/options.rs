@@ -10,6 +10,10 @@ pub struct Options {
     pub args: Vec<String>,
     pub sample: bool,
     pub hotpatch: bool,
+    /// Source directories whose function bodies may be patched. They are watched too.
+    pub patch_roots: Vec<PathBuf>,
+    /// Cargo features added to patch builds only.
+    pub patch_features: Option<String>,
     pub dx: PathBuf,
     pub patch_timeout: std::time::Duration,
 }
@@ -18,12 +22,14 @@ impl Options {
     pub fn parse(args: Vec<String>) -> Result<Option<Self>, String> {
         if args.iter().any(|a| a == "--help" || a == "-h") {
             println!(
-                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|egui-library|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--features FEATURES] [--watch PATH] [--run-dir PATH] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement (default 15000). Hot-patching is opt-in, currently qualified only for the Windows egui samples (egui-library keeps its UI in a library crate). Types/signatures and edits outside the sample's own source rebuild and restart, then patching resumes. Invalid Rust waits for the next save. A failed patch falls back to native rebuilds for the rest of the run. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local and .worktrees.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop; in a hot-patch session the runner waits for them, and a second Ctrl+C or a new stop file stops it at once. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
+                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|egui-library|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--features FEATURES] [--watch PATH] [--run-dir PATH] [--experimental-hotpatch --patch-root PATH [--patch-features FEATURES]] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement, without compile time (default 15000). Hot-patching is opt-in and needs Windows. The egui samples are configured already. For your own app, repeat --patch-root for each source directory whose function bodies may be patched, and use --patch-features for the Cargo features that connect the app to dx. Types/signatures and edits outside those directories rebuild and restart, then patching resumes. Invalid Rust waits for the next save. A failed patch falls back to native rebuilds for the rest of the run. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local, .worktrees, .claude and node_modules.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop; in a hot-patch session the runner waits for them, and a second Ctrl+C or a new stop file stops it at once. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
             );
             return Ok(None);
         }
         let mut hotpatch = false;
         let mut restart_only = false;
+        let mut patch_roots = Vec::new();
+        let mut patch_features = None;
         let mut dx = None;
         let mut patch_timeout_ms = 15_000;
         let mut manifest = PathBuf::from("Cargo.toml");
@@ -57,6 +63,8 @@ impl Options {
                         return Err("Patch timeout must be 100..300000 ms".into());
                     }
                 }
+                "--patch-root" => patch_roots.push(PathBuf::from(value)),
+                "--patch-features" => patch_features = Some(value),
                 "--manifest-path" => manifest = PathBuf::from(value),
                 "--package" => package = Some(value),
                 "--features" => features = Some(value),
@@ -71,12 +79,26 @@ impl Options {
         }
         let is_sample = sample.is_some();
         if let Some(sample) = sample {
-            if package.is_some() || binary.is_some() || !app_args.is_empty() {
+            if package.is_some()
+                || binary.is_some()
+                || !app_args.is_empty()
+                || !patch_roots.is_empty()
+                || patch_features.is_some()
+            {
                 return Err(
-                    "--sample cannot be combined with --package, --bin or custom app arguments"
+                    "--sample cannot be combined with --package, --bin, --patch-root, --patch-features or custom app arguments"
                         .into(),
                 );
             }
+            // The library sample's second root is a library crate with public boundaries.
+            let sources: &[&str] = match sample.as_str() {
+                "egui" => &["examples/egui-preview/src"],
+                "egui-library" => &["examples/egui-library/src", "examples/egui-library/ui/src"],
+                _ => &[],
+            };
+            let directory = manifest.parent().unwrap_or(&manifest);
+            patch_roots.extend(sources.iter().map(|source| directory.join(source)));
+            patch_features = Some("hotpatch".into());
             package = Some(
                 match sample.as_str() {
                     "iced" => "rust-ui-live-iced",
@@ -128,13 +150,19 @@ impl Options {
         if is_sample {
             watch.push(parent.join("crates/sample/defaults.json"));
         }
-        let watch = watch
-            .into_iter()
-            .map(|p| {
-                p.canonicalize()
-                    .map_err(|e| format!("Watch path {}: {e}", p.display()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let resolve = |name: &str, paths: Vec<PathBuf>| {
+            paths
+                .into_iter()
+                .map(|p| {
+                    p.canonicalize()
+                        .map_err(|e| format!("{name} {}: {e}", p.display()))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let mut watch = resolve("Watch path", watch)?;
+        let patch_roots = resolve("Patch root", patch_roots)?;
+        // An edit that is not seen cannot be patched.
+        watch.extend(patch_roots.iter().cloned());
         let local_dx = parent
             .join(".local/tools/bin")
             .join(format!("dx{}", std::env::consts::EXE_SUFFIX));
@@ -161,6 +189,8 @@ impl Options {
             args: app_args,
             sample: is_sample,
             hotpatch: hotpatch && !restart_only,
+            patch_roots,
+            patch_features,
             dx,
             patch_timeout: std::time::Duration::from_millis(patch_timeout_ms),
         }))
@@ -214,6 +244,37 @@ fn append_literal(result: &mut OsString, literal: &str, follows_path: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn parse(args: &[&str]) -> Result<Options, String> {
+        // Tests run in the package directory.
+        let common = ["--manifest-path", "../../Cargo.toml"];
+        let args = common.iter().chain(args).map(|a| a.to_string()).collect();
+        Options::parse(args).map(Option::unwrap)
+    }
+
+    #[test]
+    fn an_apps_patch_source_is_configured_and_watched_and_the_samples_have_theirs() {
+        let app = |extra: &[&str]| {
+            let mut args = vec!["--package", "my-app", "--watch", "../core/src"];
+            args.extend(extra);
+            args.extend(["--", "--live", "{session}"]);
+            parse(&args)
+        };
+        let plain = app(&["--experimental-hotpatch"]).unwrap();
+        assert!(plain.patch_roots.is_empty() && plain.patch_features.is_none());
+        let options = app(&["--patch-root", "src", "--patch-features", "live"]).unwrap();
+        let source = PathBuf::from("src").canonicalize().unwrap();
+        assert_eq!(options.patch_roots, std::slice::from_ref(&source));
+        assert!(options.watch.contains(&source) && options.watch.len() == 2);
+        assert_eq!(options.patch_features.as_deref(), Some("live"));
+        assert!(app(&["--patch-root", "missing"]).is_err());
+
+        let sample = parse(&["--sample", "egui-library"]).unwrap();
+        assert_eq!(sample.patch_roots.len(), 2);
+        assert_eq!(sample.patch_features.as_deref(), Some("hotpatch"));
+        assert!(parse(&["--sample", "iced"]).unwrap().patch_roots.is_empty());
+        assert!(parse(&["--sample", "egui", "--patch-root", "src"]).is_err());
+    }
+
     #[test]
     fn canonical_run_path_with_appended_suffix_is_readable() {
         let dir = std::env::temp_dir().join(format!("rust-ui-live-path-{} ü", std::process::id()));
@@ -236,6 +297,8 @@ mod tests {
             ],
             sample: false,
             hotpatch: false,
+            patch_roots: vec![],
+            patch_features: None,
             dx: "dx".into(),
             patch_timeout: std::time::Duration::from_secs(1),
         };

@@ -1,10 +1,14 @@
-//! A single qualified adapter: dx 0.7 on the Windows egui samples.
+//! The dx 0.7 adapter for Windows apps whose patchable source directories are configured.
 //! DX watches a compiler snapshot. Ineligible edits never reach its automatic patcher.
+//! The app must connect to dx, own a Rust UI Live session and capture frames; without a
+//! frame from the app, a session never becomes ready and the runner rebuilds instead.
 use super::{
+    events::shown,
     lock,
     options::Options,
     owned::{self, Identity},
     policy::{self, Sources, Verdict},
+    snapshot::{Snapshot, Workspace},
 };
 use crate::frame;
 use rust_ui_live_core::{FrameInfo, Operation, SessionInfo, call};
@@ -18,28 +22,48 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The qualified packages, each with the source directories whose edits may be patched.
-/// The library sample's second root is a library crate: its boundaries have public symbols.
-const QUALIFIED: [(&str, &[&str]); 2] = [
-    ("rust-ui-live-demo", &["examples/egui-preview/src"]),
-    (
-        "rust-ui-live-library-demo",
-        &["examples/egui-library/src", "examples/egui-library/ui/src"],
-    ),
-];
-
 /// How long dx must have no build running before it counts as idle: after it logged the end
 /// of its last build, and without that message (it starts no build for an edit it sees no change in).
 const QUIET: Duration = Duration::from_millis(300);
 const QUIET_UNLOGGED: Duration = Duration::from_secs(3);
 const IDLE_LIMIT: Duration = Duration::from_secs(10);
+/// How long a new session may have neither a build running nor a captured frame.
+const START_LIMIT: Duration = Duration::from_secs(90);
+
+/// A limit on waiting for the app that does not count time spent compiling. How long a
+/// compiler needs depends on the app: minutes for a first build, many seconds for a patch.
+struct Patience {
+    limit: Duration,
+    since: Instant,
+    looked: Instant,
+}
+
+impl Patience {
+    fn new(limit: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            limit,
+            since: now,
+            looked: now,
+        }
+    }
+
+    /// Call often: it asks `compiling`, which lists every process, only once a second.
+    fn ended(&mut self, compiling: impl FnOnce() -> bool) -> bool {
+        if self.looked.elapsed() >= Duration::from_secs(1) {
+            self.looked = Instant::now();
+            if compiling() {
+                self.since = self.looked;
+            }
+        }
+        self.since.elapsed() >= self.limit
+    }
+}
 
 pub struct HotSession {
     child: Child,
     pub app: Option<Identity>,
-    source: PathBuf,
-    roots: Vec<PathBuf>,
-    snapshot: PathBuf,
+    snapshot: Snapshot,
     log: PathBuf,
     /// Log length when source was last written to the snapshot, which makes dx build.
     asked: Option<usize>,
@@ -48,17 +72,23 @@ pub struct HotSession {
 
 impl HotSession {
     pub fn launch(options: &Options, inputs: &Sources) -> Result<Self, String> {
-        let roots = QUALIFIED
+        if options.patch_roots.is_empty() {
+            return Err("No hot-patch source is configured for this app; name its UI source directory with --patch-root".into());
+        }
+        if !cfg!(windows) {
+            return Err("Hot-patching is only qualified on Windows".into());
+        }
+        let workspace = Workspace::of(&options.manifest)?;
+        if let Some(outside) = options
+            .patch_roots
             .iter()
-            .find(|(package, _)| cfg!(windows) && options.sample && options.package == *package)
-            .map(|(_, roots)| *roots)
-            .ok_or("No qualified hot-patch adapter for this host/platform")?;
-        let source = options
-            .manifest
-            .parent()
-            .ok_or("Manifest has no directory")?
-            .to_path_buf();
-        let snapshot = options.run_dir.join("compiler-snapshot");
+            .find(|root| !root.starts_with(&workspace.root))
+        {
+            return Err(format!(
+                "--patch-root {} is outside the app's workspace",
+                shown(outside)
+            ));
+        }
         // An earlier session in this run, or a leftover the runner could not clear at start.
         lock::clear_patch_files(&options.run_dir)?;
         let args = options
@@ -75,26 +105,22 @@ impl HotSession {
         {
             return Err("This dx adapter does not qualify quoted/space-containing app arguments; using the native rebuild backend".into());
         }
-        fs::create_dir(&snapshot).map_err(|e| e.to_string())?;
-        // Only the known sample workspace's build inputs; no .git, runtime data or tools.
-        for name in ["Cargo.toml", "Cargo.lock", "crates", "examples"] {
-            copy(&source.join(name), &snapshot.join(name))?;
-        }
-        for (path, bytes) in inputs {
-            if let Ok(relative) = path.strip_prefix(&source) {
-                let dest = snapshot.join(relative);
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                fs::write(dest, bytes).map_err(|e| e.to_string())?;
-            }
-        }
+        let snapshot = Snapshot::create(
+            &workspace,
+            options.run_dir.join("compiler-snapshot"),
+            &options.run_dir,
+            inputs,
+        )?;
+        snapshot.check_dependencies(&options.manifest)?;
+        workspace.clear_empty_archives()?;
         let log = options.run_dir.join("hotpatch.log");
         let file = File::create(&log).map_err(|e| e.to_string())?;
-        let features = options
-            .features
-            .as_ref()
-            .map_or_else(|| "hotpatch".to_owned(), |f| format!("hotpatch,{f}"));
+        let features = [&options.patch_features, &options.features]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
         let mut command = Command::new(&options.dx);
         #[cfg(windows)]
         {
@@ -104,7 +130,7 @@ impl HotSession {
             command.creation_flags(0x0000_0200);
         }
         let child = command
-            .current_dir(&snapshot)
+            .current_dir(&snapshot.dir)
             .args([
                 "serve",
                 "--hot-patch",
@@ -116,14 +142,18 @@ impl HotSession {
                 &options.package,
                 "--bin",
                 &options.binary,
-                "--features",
-                &features,
-                "--session-cache-dir",
             ])
+            .args(
+                (!features.is_empty())
+                    .then_some(["--features", &features])
+                    .iter()
+                    .flatten(),
+            )
+            .arg("--session-cache-dir")
             .arg(options.run_dir.join("patch-cache"))
             .arg(format!("--args={}", args.join(" ")))
             .env("CARGO_BUILD_JOBS", "8")
-            .env("CARGO_TARGET_DIR", source.join("target"))
+            .env("CARGO_TARGET_DIR", &workspace.target)
             .stdout(Stdio::from(file.try_clone().map_err(|e| e.to_string())?))
             .stderr(Stdio::from(file))
             .spawn()
@@ -131,8 +161,6 @@ impl HotSession {
         Ok(Self {
             child,
             app: None,
-            roots: roots.iter().map(|root| source.join(root)).collect(),
-            source,
             snapshot,
             log,
             asked: None,
@@ -141,8 +169,8 @@ impl HotSession {
     }
 
     pub fn ready(&mut self, options: &Options, stop: &AtomicBool) -> Result<(), String> {
-        let deadline = Instant::now() + Duration::from_secs(90);
-        while Instant::now() < deadline
+        let mut patience = Patience::new(START_LIMIT);
+        while !patience.ended(|| owned::compiling(&self.child))
             && !stop.load(Ordering::Relaxed)
             && !options.run_dir.join("stop").exists()
         {
@@ -174,11 +202,11 @@ impl HotSession {
             }
             thread::sleep(Duration::from_millis(100));
         }
-        Err("Hot-patch startup did not produce a verified app frame".into())
+        Err("Hot-patch startup did not produce a verified app frame. The app must open the session it is given and capture a frame".into())
     }
 
-    pub fn classify(&self, before: &Sources, after: &Sources) -> Verdict {
-        policy::classify(before, after, &self.roots)
+    pub fn classify(options: &Options, before: &Sources, after: &Sources) -> Verdict {
+        policy::classify(before, after, &options.patch_roots)
     }
 
     /// Compiles and loads an eligible edit. Returns what it did to the captured pixels. Any
@@ -195,11 +223,10 @@ impl HotSession {
         let offset = fs::metadata(&self.log).map_err(|e| e.to_string())?.len() as usize;
         self.asked = Some(offset);
         for path in changed {
-            let relative = path.strip_prefix(&self.source).map_err(|e| e.to_string())?;
-            fs::write(self.snapshot.join(relative), &after[&path]).map_err(|e| e.to_string())?;
+            self.snapshot.update(&path, &after[&path])?;
         }
-        let deadline = Instant::now() + options.patch_timeout;
-        while Instant::now() < deadline
+        let mut patience = Patience::new(options.patch_timeout);
+        while !patience.ended(|| owned::compiling(&self.child))
             && !stop.load(Ordering::Relaxed)
             && !options.run_dir.join("stop").exists()
         {
@@ -356,32 +383,28 @@ fn plain(line: &str) -> String {
     text
 }
 
-fn copy(source: &Path, destination: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() {
-        return Err("Symlinked build input needs the rebuild backend".into());
-    }
-    if meta.is_file() {
-        fs::copy(source, destination).map_err(|e| e.to_string())?;
-    } else if meta.is_dir() {
-        fs::create_dir_all(destination).map_err(|e| e.to_string())?;
-        for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if ["target", ".local", ".git", ".worktrees", "node_modules"]
-                .iter()
-                .any(|name| entry.file_name() == *name)
-            {
-                continue;
-            }
-            copy(&entry.path(), &destination.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiling_does_not_use_up_the_time_an_app_has_to_answer() {
+        let second = Duration::from_secs(1);
+        let ago = |time: Duration| Instant::now().checked_sub(time).unwrap();
+        let waited = |since: Duration, looked: Duration| Patience {
+            limit: 15 * second,
+            since: ago(since),
+            looked: ago(looked),
+        };
+        assert!(!waited(20 * second, 2 * second).ended(|| true));
+        assert!(waited(20 * second, 2 * second).ended(|| false));
+        assert!(!waited(5 * second, 2 * second).ended(|| false));
+        // Not asked again within a second, and a compiler that stopped starts the wait anew.
+        assert!(!waited(5 * second, Duration::ZERO).ended(|| panic!("asked too soon")));
+        let mut patience = waited(20 * second, 2 * second);
+        assert!(!patience.ended(|| true));
+        assert!(patience.since.elapsed() < second);
+    }
 
     // The formats are from dx 0.7.11 logs.
     #[test]

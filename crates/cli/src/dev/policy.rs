@@ -114,9 +114,9 @@ fn examine(
     if old.code == new.code {
         return Ok(true);
     }
-    if old.nested_item || new.nested_item {
+    if old.nested_items != new.nested_items {
         return Err(Refusal::Ineligible(
-            "an item declared inside a function needs a rebuild",
+            "an item declared inside a function changed",
         ));
     }
     if old.tokens != new.tokens {
@@ -132,7 +132,9 @@ struct FileShape {
     code: String,
     /// The file's declarations, with function bodies emptied.
     tokens: String,
-    nested_item: bool,
+    /// Every item declared inside a function, in order. An unchanged one is as safe to patch
+    /// around as an unchanged item outside it.
+    nested_items: Vec<String>,
     /// Why a `boundaries!` block could not be read as functions.
     opaque: Option<String>,
 }
@@ -142,14 +144,14 @@ fn shape(bytes: &[u8]) -> Result<FileShape, String> {
     let mut file = syn::parse_file(text).map_err(located)?;
     let code = file.to_token_stream().to_string();
     let mut visitor = Shape {
-        nested_item: false,
+        nested_items: Vec::new(),
         opaque: None,
     };
     visitor.visit_file_mut(&mut file);
     Ok(FileShape {
         code,
         tokens: file.to_token_stream().to_string(),
-        nested_item: visitor.nested_item,
+        nested_items: visitor.nested_items,
         opaque: visitor.opaque,
     })
 }
@@ -161,23 +163,22 @@ fn located(error: syn::Error) -> String {
 }
 
 struct Shape {
-    nested_item: bool,
+    nested_items: Vec<String>,
     opaque: Option<String>,
 }
 impl Shape {
     fn body(&mut self, block: &mut syn::Block) {
-        struct LocalItems(bool);
-        impl VisitMut for LocalItems {
+        struct LocalItems<'a>(&'a mut Vec<String>);
+        impl VisitMut for LocalItems<'_> {
             fn visit_stmt_mut(&mut self, stmt: &mut syn::Stmt) {
-                if matches!(stmt, syn::Stmt::Item(_)) {
-                    self.0 = true;
+                match stmt {
+                    // The whole item, bodies included, so there is no need to look inside it.
+                    syn::Stmt::Item(item) => self.0.push(item.to_token_stream().to_string()),
+                    _ => visit_mut::visit_stmt_mut(self, stmt),
                 }
-                visit_mut::visit_stmt_mut(self, stmt);
             }
         }
-        let mut local = LocalItems(false);
-        local.visit_block_mut(block);
-        self.nested_item |= local.0;
+        LocalItems(&mut self.nested_items).visit_block_mut(block);
         block.stmts.clear();
     }
 }
@@ -265,6 +266,21 @@ mod tests {
         // Another macro's tokens are not understood, so any change to them needs a rebuild.
         let other = "widgets! { pub fn page(ui: &mut Ui) { ui.label(\"a\"); } }";
         assert!(!can_patch(other, &other.replace("\"a\"", "\"b\"")));
+    }
+
+    #[test]
+    fn an_item_inside_a_function_blocks_a_patch_only_when_it_changes() {
+        let old = "fn draw() { const GAP: f32 = 4.0; fn row(n: u32) { cell(n); } label(1); }";
+        assert!(can_patch(old, &old.replace("label(1)", "label(2)")));
+        for (from, to) in [
+            ("4.0", "8.0"),
+            ("n: u32", "n: u64"),
+            ("cell(n)", "cell(n + 1)"),
+            ("const GAP: f32 = 4.0;", ""),
+            ("label(1);", "label(1); struct New;"),
+        ] {
+            assert!(!can_patch(old, &old.replace(from, to)), "{from} -> {to}");
+        }
     }
 
     #[test]
