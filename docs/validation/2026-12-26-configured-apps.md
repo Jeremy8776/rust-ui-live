@@ -35,7 +35,29 @@ Edits in order, all in `crates/ui-egui/src/views.rs`, with the default 15 second
 ## Samples and lifecycle
 
 - `egui-library` with the same runner: all six edits from the stack-frame record patched in one process, with the same pixel counts (26, 320, 344, 337, 23,798 and 23,496), in 2.4 to 2.8 s.
-- `dev_smoke` passed. `cargo clippy` for the CLI had no warnings and its 29 tests passed.
+- `dev_smoke` passed. `cargo clippy` for the CLI had no warnings and its 30 tests passed.
+
+## The plain `egui` sample, and a second start
+
+Edits in `examples/egui-preview/src`, with `--sample egui --experimental-hotpatch` and the fixed dx. The sample edits were temporary and have been restored.
+
+| Edit, in order | Outcome | Changed pixels of 705,600 | Save to outcome |
+| --- | --- | --- | --- |
+| Marker text in `Preview::show` | patched, same process | 71 | 6.2 s |
+| 16 KiB array in `Preview::show` | patched, same process | 694 | 5.7 s |
+| Text in `cards::setting_card` | patched, same process | 2,295 | 5.2 s |
+| Half-finished line | waited, nothing compiled | | 0.6 s |
+| The same line finished | patched, same process | 21,906 | 5.2 s |
+| New function | rebuilt, restarted, patching resumed | | 24.1 s |
+| Text after the restart | patched, same process | 1,728 | 5.6 s |
+| Original `Preview::show` | patched, same process | 723 | 5.6 s |
+
+The first run of this table found a fault. Patching did not resume after the restart, and it was then off for the run.
+
+- **Cause.** dx caches the workspace's own libraries in `libdeps-<hash>.a`. A snapshot build has none below its own workspace, so dx writes an empty file. A later session with unchanged libraries has the same hash, uses the empty file, and the linker stops with `unknown file type`.
+- **Effect.** It also stopped an ordinary second start. Without edits, both samples failed when started again. It did not show in the earlier runs because each had changed a library.
+- **Why now.** The previous runner rewrote every source file in the snapshot, so libraries were always rebuilt. The new snapshot keeps file times.
+- **Fix.** The runner removes empty `libdeps-*.a` files from the target directory before it starts dx. After the fix, each sample was started twice without edits and all four starts were ready, in 6.3 to 8.5 s.
 
 ## Changed because of this work
 
@@ -45,7 +67,7 @@ Edits in order, all in `crates/ui-egui/src/views.rs`, with the default 15 second
 
 ## Limits
 
-- One real application, in mock mode, on one machine. The plain `egui` sample was not run again.
+- One real application, in mock mode, on one machine.
 - Windows only. The host must connect to dx, open its session and capture frames.
 - App arguments with spaces or quotes, links in the workspace, and relative path dependencies outside it use rebuild and restart.
 - A compiler that hangs is not timed out.

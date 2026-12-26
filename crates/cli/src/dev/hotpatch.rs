@@ -112,6 +112,7 @@ impl HotSession {
             inputs,
         )?;
         snapshot.check_dependencies(&options.manifest)?;
+        workspace.clear_empty_archives()?;
         let log = options.run_dir.join("hotpatch.log");
         let file = File::create(&log).map_err(|e| e.to_string())?;
         let features = [&options.patch_features, &options.features]

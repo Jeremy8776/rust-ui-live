@@ -37,6 +37,37 @@ impl Workspace {
             target: path("target_directory")?,
         })
     }
+
+    /// Removes the empty dependency archives that dx 0.7 leaves in the target directory.
+    ///
+    /// dx caches the workspace's own libraries in `<triple>/<profile>/libdeps-<hash>.a`, but
+    /// only those built below the workspace it runs in. The snapshot builds into the app's
+    /// target directory, so there are none and the file is empty. dx ignores it while creating
+    /// it. The next session with unchanged libraries has the same hash, takes the file for a
+    /// filled archive, and the linker rejects it as `unknown file type`.
+    pub fn clear_empty_archives(&self) -> Result<(), String> {
+        for triple in children(&self.target) {
+            for path in children(&triple).iter().flat_map(|dir| children(dir)) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if name.starts_with("libdeps-")
+                    && name.ends_with(".a")
+                    && fs::metadata(&path).is_ok_and(|file| file.is_file() && file.len() == 0)
+                {
+                    fs::remove_file(&path).map_err(|e| format!("{}: {e}", shown(&path)))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A directory's entries. None for a file or for a directory that does not exist yet.
+fn children(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .collect()
 }
 
 pub struct Snapshot {
@@ -239,6 +270,34 @@ mod tests {
         );
         // Only this test's own temporary directory.
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_empty_dependency_archives_are_removed_from_the_target_directory() {
+        let target = std::env::temp_dir().join(format!("rust-ui-live-ar-{}", std::process::id()));
+        let workspace = Workspace {
+            root: target.clone(),
+            target: target.clone(),
+        };
+        // No target directory yet, as before an app's first build.
+        workspace.clear_empty_archives().unwrap();
+        let dir = Path::new("x86_64-pc-windows-msvc/desktop-dev");
+        for (name, text) in [
+            ("libdeps-0a1b2c3d.a", ""),
+            ("libdeps-4e5f6a7b.a", "!<arch>\n"),
+            ("rlibs-0a1b2c3d.txt", ""),
+            ("libother.a", ""),
+        ] {
+            write(&target.join(dir).join(name), text.as_bytes()).unwrap();
+        }
+        workspace.clear_empty_archives().unwrap();
+        let left = |name: &str| target.join(dir).join(name).exists();
+        assert!(!left("libdeps-0a1b2c3d.a"));
+        for kept in ["libdeps-4e5f6a7b.a", "rlibs-0a1b2c3d.txt", "libother.a"] {
+            assert!(left(kept), "{kept}");
+        }
+        // Only this test's own temporary directory.
+        fs::remove_dir_all(&target).unwrap();
     }
 
     #[test]
