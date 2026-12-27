@@ -86,7 +86,7 @@ The cost: a compiler that hangs is not timed out. Stop the runner in that case. 
 
 ## Fourth update, 27 December 2026: a type error pauses patching, and a normal close ends the run
 
-**A patch that does not compile.** The patch compiler finds errors that the syntax check cannot, such as a type error. Until now that disabled patching for the run, although the code was usually at fault. Now the runner pauses patching and lets Cargo decide. This update has no native validation record yet.
+**A patch that does not compile.** The patch compiler finds errors that the syntax check cannot, such as a type error. Until now that disabled patching for the run, although the code was usually at fault. Now the runner pauses patching and lets Cargo decide. One Windows x64 session on 27 December 2026 (`egui-library` sample, unmodified dx 0.7.11) checked this: a patch, a type error, the corrected save, a patch in the new session, then a normal window close that ended the run with exit code 0. Both patches changed captured pixels in the same process. A panic under dx, a close during a patch and Ctrl+C during a patch were not tried.
 
 | Case | Action |
 | --- | --- |
