@@ -2,7 +2,7 @@
 
 Many applications keep a thin shell (`main`, window, backend) in the binary crate and the drawing code in a library crate. This page shows how to make that library code update in the running app when you save. It takes about fifteen minutes.
 
-Status: experimental. Qualified on Windows x64 with dx 0.7.11 and `subsecond` 0.7.10, on the `egui-library` sample ([record](validation/2026-12-06-library-boundaries.md)). Changed Rust still compiles; only the restart is avoided.
+Status: experimental. Qualified on Windows x64 with dx 0.7.11 and `subsecond` 0.7.10, on the `egui-library` sample ([record](validation/2026-12-06-library-boundaries.md)), and run on a private copy of one real application ([record](validation/2026-12-26-configured-apps.md)). Changed Rust still compiles; only the restart is avoided.
 
 ## The one thing to know first
 
@@ -52,7 +52,7 @@ rust_ui_live_hot::boundaries! {
 }
 ```
 
-Call them as ordinary functions: `live::dialogs(self, &ctx, host)`. The method itself can stay private. Choose a few boundaries high in the UI tree (a page, a panel, a dialog layer), not one per widget. Arguments are plain names, and generics and `impl Trait` are not supported.
+Call them as ordinary functions: `live::dialogs(self, &ctx, host)`. The method itself can stay private. Choose a few boundaries high in the UI tree (a page, a panel, a dialog layer), not one per widget. Arguments are plain names, and generics and `impl Trait` are not supported. Attributes such as `#[cfg]` on a boundary also apply to its compiled body.
 
 ## 3. Connect at startup
 
@@ -73,6 +73,7 @@ rust-ui-live dev --manifest-path path/to/Cargo.toml --package my-app \
 
 - `--patch-root` names a source directory whose function bodies may be patched. Repeat it for more directories. Edits anywhere else rebuild and restart.
 - `--patch-features` adds Cargo features to patch builds only. If the app needs the feature to open its session at all, use `--features` instead, so that a normal rebuild has it too.
+- Both options need `--experimental-hotpatch`. With `--restart-only` they are accepted and not used, so you can switch patching off without editing the rest of the command.
 - `--live-session {session}` stands for your app's own argument. The app must open a Rust UI Live session at that path and capture frames ([integration](INTEGRATION.md)). The runner accepts a patch only when it sees a new frame.
 - `--patch-timeout-ms` limits how long the app may take to show a patch. Compile time does not count, for a patch or for the first build.
 
@@ -105,10 +106,13 @@ rust-ui-live frame --session RUN/session.json --after SEQ
 ## When you still need a restart
 
 - A struct, enum or function signature changed. New code would read old state with the wrong layout.
+- The body of a `const fn` changed. It can decide a type's layout, for example an array length.
 - A file, dependency, Cargo feature or `build.rs` changed.
 - An item declared inside a function (a `const`, `use`, `enum` or inner `fn`) changed. An unchanged one does not matter.
 - The edit is not under any boundary, or it is in a crate outside the workspace.
 - The edit is in the shell above the first boundary, such as `main` or window setup.
+
+A type error does not end patching for the run. The runner pauses patching and builds with Cargo. If Cargo reports the error too, fix it and save: patching resumes after the build and restart. If Cargo succeeds, the patch tool was at fault and patching stays off until you start a new run.
 
 ## Rules for code under a boundary
 

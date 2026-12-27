@@ -7,7 +7,7 @@
 | Step | Success | Unsupported or failure |
 | --- | --- | --- |
 | Runtime presentation data | Host validates and redraws in the same process | Invalid values retain the last valid document and host diagnostics. Rust source is not automatically converted to settings. |
-| Eligible code patch, when enabled | Compile a patch; require a newer captured frame with a higher patch count and the same app PID | Invalid Rust: keep the session and wait for the next save. Valid but ineligible: rebuild and restart, then start a new patch session. Compiler error, supervisor exit, app exit or acknowledgement timeout: disable patching for this run and move to a normal build. |
+| Eligible code patch, when enabled | Compile a patch; require a newer captured frame with a higher patch count and the same app PID | Invalid Rust: keep the session and wait for the next save. Valid but ineligible: rebuild and restart, then start a new patch session. Compiler error, supervisor exit, app exit or acknowledgement timeout: disable patching for this run and move to a normal build. (Compiler errors: superseded 27 December 2026, see the fourth update.) |
 | Normal targeted build | Stage a new executable before closing the old app | Keep a responsive old app. Show the error and wait for a corrected save; repeating a known invalid build would not help. |
 | Restart with host restoration | Require an owned session and an app observation/frame before accepting startup | Unsaved presentation previews defer replacement. An unresponsive app is left for inspection rather than killed or taken over. |
 | Sample cold start | If sample startup exits, back up state and retry once without optional restoration | Custom hosts are not assumed to support cold starts or a particular state format. |
@@ -44,10 +44,10 @@ The first version disabled patching for the run after any edit it could not patc
 | A changed file is not valid Rust | Compile nothing. Keep the app and the patch session. Compare the next save with the source the app is running. | `hotpatch: waiting`, with file, line and column |
 | Only comments or spacing changed in the sample's own source | Compile nothing. Keep the app and the patch session. dx starts no build for such an edit, so waiting for a patch would time out. Doc comments count as code. | `hotpatch: unchanged` |
 | Valid, but not patchable (types, signatures, imports, files, configuration) | End the patch compiler's builds, then run a normal build. If it succeeds, close the app under the usual unsaved-preview rule and start a new patch session, which launches the app. | `hotpatch: paused`, later `ready` |
-| Backend failure (compiler, timeout, supervisor or app exit) | Disable patching for the run, then rebuild and restart. | `hotpatch: fallback` |
+| Backend failure (compiler, timeout, supervisor or app exit) | Disable patching for the run, then rebuild and restart. (Compiler errors: superseded 27 December 2026, see the fourth update.) | `hotpatch: fallback` |
 
 - The order in the second case keeps one Cargo build at a time, and keeps the old app open if the build fails. The cost is a second build by dx, with no window open while it runs. If the new session cannot start, the runner uses the executable it has just built.
-- Only syntax counts as invalid. A type error in a function body is found by the patch compiler, so it is still a backend failure and disables patching for the run.
+- (Superseded 27 December 2026, see the fourth update.) Only syntax counts as invalid. A type error in a function body is found by the patch compiler, so it is still a backend failure and disables patching for the run.
 - A `.rs` file outside the sample's own source that never parsed (a fixture or template) does not make the runner wait.
 - A new session removes the previous `compiler-snapshot` and `boundaries.json`, so a run directory can be reused. This happens only while the runner holds the directory's lock. A symlink or junction named `compiler-snapshot` is refused and its target is not touched.
 - The patch log also carries the app's output. Only dx's own failure messages, directly after its time and level prefix, count as a failed patch.
@@ -83,5 +83,24 @@ The adapter had a fixed list of two sample packages and copied only this reposit
 - **Items inside functions.** An edit was refused if its file had any item declared inside a function. That is common in real code. Now only a change to such an item is refused.
 
 The cost: a compiler that hangs is not timed out. Stop the runner in that case. See the [record](../validation/2026-12-26-configured-apps.md).
+
+## Fourth update, 27 December 2026: a type error pauses patching, and a normal close ends the run
+
+**A patch that does not compile.** The patch compiler finds errors that the syntax check cannot, such as a type error. Until now that disabled patching for the run, although the code was usually at fault. Now the runner pauses patching and lets Cargo decide. This update has no native validation record yet.
+
+| Case | Action |
+| --- | --- |
+| The patch does not compile, and Cargo fails too | The code was at fault. Keep the app open and show Cargo's errors. Patching resumes after the next successful build and restart. |
+| The patch does not compile, but Cargo succeeds | The patch backend was at fault. Restart with Cargo's build and disable patching for the run. |
+| Acknowledgement timeout, supervisor exit or app exit | Disable patching for the run, as before. |
+
+The cost: after a type error, the corrected save is a rebuild and restart, not a patch.
+
+<!-- coordinator: confirm for dx-launched apps -->
+**Closing the window.** The runner treated every exit of the app as a crash, so it rebuilt and reopened an app that the user had closed. For an app that the runner launches itself, a success exit status together with a removed session manifest now counts as a normal close and ends the run. Any other exit is recovered as before.
+
+**`const fn` bodies.** An edit to the body of a `const fn` now needs a rebuild and restart. Such a function can decide a type's layout, for example through an array length, and the syntax check compared only declarations.
+
+**Options and run directories.** `--patch-root` and `--patch-features` are refused without `--experimental-hotpatch`, unless `--restart-only` is given, because they would have no effect. Reusing a run directory also removes the preview executables that the earlier run copied there.
 
 See [validation](../validation/2026-12-03-ordered-fallbacks.md) and [the live workflow](../LIVE-WORKFLOW.md).
