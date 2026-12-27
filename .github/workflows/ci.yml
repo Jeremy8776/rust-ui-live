@@ -8,6 +8,9 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # Keeps incremental output, which no later run can use, out of `target` and its cache.
+  CARGO_INCREMENTAL: 0
 jobs:
   windows:
     runs-on: windows-latest
@@ -17,10 +20,23 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain
+        id: toolchain
         shell: pwsh
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
+          "rustc=$((rustc --version).Split(' ')[1])" >> $env:GITHUB_OUTPUT
+      # One cache per job. An exact match is not saved again, so each Cargo.lock and toolchain
+      # adds at most one; GitHub removes the least recently used above 10 GB per repository.
+      - name: Dependency cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-rust-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-rust-${{ steps.toolchain.outputs.rustc }}-
       - name: Formatting
         shell: pwsh
         run: cargo fmt --package rust-ui-live-core --package rust-ui-live --package rust-ui-live-hot --package rust-ui-live-sample --package rust-ui-live-demo --package rust-ui-live-library-demo --package rust-ui-live-library-ui --package rust-ui-live-iced -- --check
@@ -63,6 +79,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Declared minimum Rust toolchain
+        id: toolchain
         shell: pwsh
         run: |
           $declared = Select-String -Path Cargo.toml -Pattern '^rust-version = "([0-9.]+)"$'
@@ -71,6 +88,16 @@ jobs:
           rustup toolchain install $version --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "RUSTUP_TOOLCHAIN=$version" >> $env:GITHUB_ENV
+          "rustc=$((rustc "+$version" --version).Split(' ')[1])" >> $env:GITHUB_OUTPUT
+      - name: Dependency cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-rust-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-rust-${{ steps.toolchain.outputs.rustc }}-
       - name: Compile with the minimum version
         shell: pwsh
         run: |
@@ -95,14 +122,44 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain
+        id: toolchain
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
-      - name: Core and CLI tests
+          echo "rustc=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      - name: Dependency cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-rust-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-rust-${{ steps.toolchain.outputs.rustc }}-
+      # Adopters resolve these crates without our Cargo.lock, so a yanked version must show here.
+      # The feature is on because Cargo does not resolve an unused optional dependency.
+      - name: Resolve the library crates without a lockfile
+        if: runner.os == 'Linux'
         run: |
-          cargo test -p rust-ui-live-core --locked -j 8
-          cargo test -p rust-ui-live --locked -j 8
-          cargo clippy -p rust-ui-live --all-targets --locked -j 8 -- -D warnings
+          project="$RUNNER_TEMP/fresh-resolution"
+          mkdir -p "$project/src"
+          touch "$project/src/lib.rs"
+          cat > "$project/Cargo.toml" <<EOF
+          [package]
+          name = "fresh-resolution"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          rust-ui-live-core = { path = "$GITHUB_WORKSPACE/crates/core" }
+          rust-ui-live-hot = { path = "$GITHUB_WORKSPACE/crates/hot", features = ["hotpatch"] }
+          EOF
+          cargo generate-lockfile --manifest-path "$project/Cargo.toml"
+      - name: Core, CLI and hot-boundary tests
+        run: |
+          for package in rust-ui-live-core rust-ui-live rust-ui-live-hot; do
+            cargo test -p "$package" --locked -j 8
+            cargo clippy -p "$package" --all-targets --locked -j 8 -- -D warnings
+          done
       - name: Rust runner smoke check
         run: |
           cargo build -p rust-ui-live --locked -j 8

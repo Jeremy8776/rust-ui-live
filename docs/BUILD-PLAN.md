@@ -24,7 +24,7 @@ Implemented describe, inspect, atomic preview batches, undo, revert, save and cl
 
 ## WP5: Existing-app pilot and alpha decision
 
-Still separate work. A reconciled ArtCraft source lane and its current contribution rules must be inspected before integration. No installed Craft app or other source repository has been modified by this tool's implementation. Signed/package publication remains a separate action.
+The pilot issue is closed. Trials ran the launcher's real UI in an [isolated wrapper](validation/2026-12-03-portable-runner.md) and in a [private copy](validation/2026-12-26-configured-apps.md). Adoption by the launcher is still separate work. A reconciled ArtCraft source lane and its current contribution rules must be inspected before integration. No installed Craft app or other source repository has been modified by this tool's implementation. Signed/package publication remains a separate action.
 
 ## Resource limits
 

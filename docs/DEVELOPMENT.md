@@ -16,7 +16,7 @@ cargo test -p rust-ui-live-iced --locked -j 8
 cargo clippy -p rust-ui-live --all-targets --locked -j 8 -- -D warnings
 ```
 
-The `hotpatch` feature is off by default. On Windows, also check it for the packages that have it (`rust-ui-live-hot`, `rust-ui-live-demo`, `rust-ui-live-library-demo`). CI does this, and compiles every package with the minimum Rust version declared in `Cargo.toml`:
+The `hotpatch` feature is off by default. On Windows, also check it for the packages that have it (`rust-ui-live-hot`, `rust-ui-live-demo`, `rust-ui-live-library-demo`). CI does this, and compiles the packages with the minimum Rust version declared in `Cargo.toml`. On macOS and Linux it tests and lints only the core, the CLI and `rust-ui-live-hot` with default features:
 
 ```sh
 cargo clippy -p rust-ui-live-hot --all-targets --features hotpatch --locked -j 8 -- -D warnings
@@ -31,6 +31,8 @@ cargo build -p rust-ui-live --example dev_smoke --locked -j 8
 ```
 
 This check uses a CPU-only host to exercise unsupported adapter fallback, initial build errors, explicitly selected Cargo features across rebuilds, startup recovery, dirty-preview protection, restored state, failed-build retention and shutdown. It creates isolated files under `.local`. It does not replace the native GUI integration check below. CI runs the relevant targeted tests, formatting, lint and lifecycle check; [validation records](validation/2026-12-03-ordered-fallbacks.md) distinguish local runs from CI.
+
+CI also resolves a temporary project that depends on `rust-ui-live-core` and `rust-ui-live-hot` without this repository's lockfile. It compiles nothing. It fails if a version that those crates need can no longer be resolved, for example after a yank.
 
 ## Existing application development builds
 

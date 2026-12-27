@@ -1,6 +1,6 @@
 # Roadmap
 
-Updated 6 December 2026. The initial plan now has a working development implementation. The current supported target is Windows x64; this is not a suite-wide adoption or a signed release.
+Updated 27 December 2026. The initial plan now has a working development implementation. The current supported target is Windows x64; this is not a suite-wide adoption or a signed release.
 
 ## Working first version
 
@@ -21,19 +21,21 @@ See [validation](docs/validation/2026-12-03-v01.md), [integration](docs/INTEGRAT
 
 ## Tracking
 
+All six initial issues are closed. Work that is still open is noted here or listed under the next heading.
+
 - [#1](https://github.com/Jeremy8776/rust-ui-live/issues/1): reuse and bounded scope. The selected code-update backend is Cargo rebuild/restart. Subsecond is now an opt-in egui experiment; native-theme evaluation remains open.
 - [#2](https://github.com/Jeremy8776/rust-ui-live/issues/2): shared loader and editing core.
 - [#3](https://github.com/Jeremy8776/rust-ui-live/issues/3): native egui proof.
 - [#4](https://github.com/Jeremy8776/rust-ui-live/issues/4): Iced proof and shared contract.
 - [#5](https://github.com/Jeremy8776/rust-ui-live/issues/5): editing controls and persistence.
-- [#6](https://github.com/Jeremy8776/rust-ui-live/issues/6): existing-app pilot, still open.
+- [#6](https://github.com/Jeremy8776/rust-ui-live/issues/6): existing-app pilot, closed 5 December 2026. The remaining launcher work is listed below.
 
 ## Next qualification work
 
 - [x] Trial the real launcher UI separately on P0-1 and P0-2, with an in-memory backend.
 - [ ] Trial the merged launcher combination after its source conflicts are resolved.
 - [ ] Physical-frame/screenshot evidence and independent focus qualification.
-- [ ] macOS, Linux and browser/Wasm validation.
+- [ ] macOS, Linux and browser/Wasm validation of native windows. CI already runs the core and CLI tests and the runner lifecycle check on macOS and Linux.
 - [x] Evaluate subsecond hot-patching on the egui sample: prototype and measurements in [decision 0002](docs/decisions/0002-code-hotpatch-and-frame-verification.md).
 - [x] App-captured frames with pixel diffs after each change (egui).
 - [x] Managed opt-in Windows egui `dx serve` adapter with compiler snapshot, captured-frame acknowledgement and rebuild fallback.

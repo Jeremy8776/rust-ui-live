@@ -1,6 +1,6 @@
 # Contributing
 
-Read [the build plan](docs/BUILD-PLAN.md) and [decision 0001](docs/decisions/0001-small-file-driven-proof.md). The first slice is a framework-independent loader and native egui sample. Broader reuse experiments remain open.
+Read [the build plan](docs/BUILD-PLAN.md) and [decision 0001](docs/decisions/0001-small-file-driven-proof.md). The first slice, a framework-independent loader and native egui sample, is complete. The Iced example, the development runner and an experimental Windows hot-patching adapter followed it. Broader reuse experiments remain open.
 
 ## Working agreements
 
