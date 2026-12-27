@@ -2,7 +2,7 @@ use crate::{
     EditSession, Operation, Request, Response, SessionInfo, Snapshot,
     frame::{Frame, FrameInfo, FrameMeta, unix_ms},
     frames::FrameStore,
-    protocol::{read_message, write_message},
+    protocol::{read_manifest, read_message, write_response},
 };
 use serde_json::Value;
 use std::{
@@ -28,6 +28,12 @@ enum Command {
     Stop,
 }
 
+#[derive(Default)]
+struct FrameStatus {
+    latest: Option<FrameInfo>,
+    error: Option<String>,
+}
+
 /// One worker owns file reloads and editing. The UI only reads snapshots.
 pub struct Runtime {
     state: Arc<Mutex<Snapshot>>,
@@ -36,7 +42,7 @@ pub struct Runtime {
     worker: Option<thread::JoinHandle<()>>,
     close_requested: Arc<AtomicBool>,
     capture_requested: Arc<AtomicBool>,
-    frame: Arc<Mutex<Option<FrameInfo>>>,
+    frame: Arc<Mutex<FrameStatus>>,
     patches: Arc<AtomicU64>,
 }
 
@@ -54,7 +60,7 @@ impl Runtime {
             .transpose()?;
         let capture_requested = Arc::new(AtomicBool::new(false));
         let capture = Arc::clone(&capture_requested);
-        let frame = Arc::new(Mutex::new(None));
+        let frame = Arc::new(Mutex::new(FrameStatus::default()));
         let latest_frame = Arc::clone(&frame);
         let state = Arc::new(Mutex::new(session.snapshot()));
         let observation = Arc::new(Mutex::new(None));
@@ -75,10 +81,18 @@ impl Runtime {
                     }
                     Ok(Command::Frame(pending)) => {
                         let (image, meta, captured) = *pending;
-                        if let Some(store) = &mut frames
-                            && let Ok(info) = store.store(&image, meta, captured)
-                        {
-                            *latest_frame.lock().expect("frame lock") = Some(info);
+                        if let Some(store) = &mut frames {
+                            let stored = store.store(&image, meta, captured);
+                            let mut status = latest_frame.lock().expect("frame lock");
+                            match stored {
+                                Ok(info) => {
+                                    status.latest = Some(info);
+                                    status.error = None;
+                                }
+                                Err(error) => {
+                                    status.error = Some(format!("Cannot store frame: {error}"));
+                                }
+                            }
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -103,7 +117,8 @@ impl Runtime {
                             continue;
                         }
                         let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
-                        let response = dispatch(
+                        let before = session.revision();
+                        let reply = dispatch(
                             &mut stream,
                             &endpoint.info.token,
                             &mut session,
@@ -112,11 +127,17 @@ impl Runtime {
                             &capture,
                             &latest_frame,
                         );
-                        publish(&session, &published);
-                        wake();
+                        let changed = session.revision() != before;
+                        if changed {
+                            publish(&session, &published);
+                        }
+                        // A client polling `inspect` must not make the host redraw each time.
+                        if changed || reply.as_ref().is_ok_and(|(_, for_host)| *for_host) {
+                            wake();
+                        }
                         // Invalid/unauthenticated messages receive no application state.
-                        if let Ok(response) = response {
-                            let _ = write_message(&mut stream, &response);
+                        if let Ok((response, _)) = reply {
+                            let _ = write_response(&mut stream, response);
                         }
                     }
                 }
@@ -166,7 +187,7 @@ impl Runtime {
         self.patches.load(Ordering::Relaxed)
     }
     pub fn latest_frame(&self) -> Option<FrameInfo> {
-        self.frame.lock().expect("frame lock").clone()
+        self.frame.lock().expect("frame lock").latest.clone()
     }
 }
 
@@ -174,6 +195,7 @@ fn publish(session: &EditSession, state: &Mutex<Snapshot>) {
     *state.lock().expect("snapshot lock") = session.snapshot();
 }
 
+/// The response, and whether the host must act on the request (draw a capture, or close).
 fn dispatch(
     stream: &mut TcpStream,
     token: &str,
@@ -181,14 +203,15 @@ fn dispatch(
     observation: &Mutex<Option<Value>>,
     closing: &AtomicBool,
     capture: &AtomicBool,
-    frame: &Mutex<Option<FrameInfo>>,
-) -> Result<Response, String> {
+    frame: &Mutex<FrameStatus>,
+) -> Result<(Response, bool), String> {
     let request: Request = serde_json::from_slice(&read_message(stream, REQUEST_BUDGET)?)
         .map_err(|e| e.to_string())?;
     if request.token != token {
         return Err("Invalid session token".into());
     }
     let describe = matches!(request.operation, Operation::Describe);
+    let for_host = matches!(request.operation, Operation::Capture | Operation::Close);
     let result = if !matches!(request.operation, Operation::Preview) && !request.changes.is_empty()
     {
         Err("changes are only valid for preview".to_owned())
@@ -222,14 +245,18 @@ fn dispatch(
                 .map(|()| closing.store(true, Ordering::Relaxed)),
         }
     };
-    Ok(Response {
-        ok: result.is_ok(),
+    let ok = result.is_ok();
+    let frame = frame.lock().expect("frame lock");
+    let response = Response {
+        ok,
         error: result.err(),
         state: session.snapshot(),
         schema: describe.then(|| session.schema().clone()),
         observation: observation.lock().expect("observation lock").clone(),
-        frame: frame.lock().expect("frame lock").clone(),
-    })
+        frame: frame.latest.clone(),
+        frame_error: frame.error.clone(),
+    };
+    Ok((response, ok && for_host))
 }
 
 struct Endpoint {
@@ -273,10 +300,7 @@ impl Endpoint {
 
 impl Drop for Endpoint {
     fn drop(&mut self) {
-        if let Ok(bytes) = crate::file::read_bounded(&self.path)
-            && serde_json::from_slice::<SessionInfo>(&bytes)
-                .is_ok_and(|info| info.token == self.info.token)
-        {
+        if read_manifest(&self.path).is_ok_and(|info| info.token == self.info.token) {
             let _ = std::fs::remove_file(&self.path);
         }
     }

@@ -1,4 +1,4 @@
-use crate::{Schema, Snapshot};
+use crate::{Schema, Snapshot, schema::excerpt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -46,6 +46,9 @@ pub struct Response {
     /// Latest stored frame. Absent from hosts that do not capture frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<crate::FrameInfo>,
+    /// Why the latest captured frame could not be stored. Cleared by the next stored frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_error: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -57,19 +60,37 @@ pub struct SessionInfo {
     pub pid: u32,
 }
 
+pub(crate) fn read_manifest(path: &Path) -> Result<SessionInfo, String> {
+    let shown = path.display();
+    let bytes = crate::file::read_limited(path)
+        .map_err(|error| {
+            format!("Cannot read session manifest {shown}: {error}. The app may not be running")
+        })?
+        .ok_or_else(|| format!("Session manifest {shown} exceeds the 128 KiB limit"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("{shown} is not a valid session manifest: {error}"))
+}
+
 pub fn call(
     path: &Path,
     operation: Operation,
     expected_revision: Option<u64>,
     changes: BTreeMap<String, Value>,
 ) -> Result<Response, String> {
-    let info: SessionInfo =
-        serde_json::from_slice(&crate::file::read_bounded(path)?).map_err(|e| e.to_string())?;
+    let info = read_manifest(path)?;
     if info.protocol_version != 1 || !info.address.ip().is_loopback() {
-        return Err("Unsupported or non-local session manifest".into());
+        return Err(format!(
+            "Unsupported or non-local session manifest {}",
+            path.display()
+        ));
     }
     let mut stream = TcpStream::connect_timeout(&info.address, Duration::from_secs(2))
-        .map_err(|e| format!("Cannot connect to local session: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Cannot connect to local session: {e}. The app that wrote session manifest {} may not be running",
+                path.display()
+            )
+        })?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| e.to_string())?;
@@ -122,10 +143,51 @@ pub(crate) fn read_message(stream: &mut TcpStream, budget: Duration) -> Result<V
 }
 
 pub(crate) fn write_message(stream: &mut TcpStream, value: &impl Serialize) -> Result<(), String> {
+    stream.write_all(&encode(value)?).map_err(|e| e.to_string())
+}
+
+/// Sends a trimmed response when the full one is over the limit. A client that receives nothing
+/// cannot tell whether its request took effect.
+pub(crate) fn write_response(stream: &mut TcpStream, response: Response) -> Result<(), String> {
+    let bytes = match encode(&response) {
+        Ok(bytes) => bytes,
+        Err(_) => encode_trimmed(response)?,
+    };
+    stream.write_all(&bytes).map_err(|e| e.to_string())
+}
+
+fn encode(value: &impl Serialize) -> Result<Vec<u8>, String> {
     let mut bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MESSAGE_LIMIT {
         return Err("Message exceeds the protocol size limit".into());
     }
-    stream.write_all(&bytes).map_err(|e| e.to_string())
+    Ok(bytes)
+}
+
+fn encode_trimmed(mut response: Response) -> Result<Vec<u8>, String> {
+    let shorten = |error: String| excerpt(&error, 400);
+    // The request has already run, so say how it went as well as what is missing.
+    let outcome = response
+        .error
+        .take()
+        .map_or_else(|| "The request completed".to_owned(), shorten);
+    let explain = |missing: &str| {
+        Some(format!(
+            "{outcome}. The response was too large to send, so {missing} were left out"
+        ))
+    };
+    response.ok = false;
+    response.error = explain("observation, schema and frame");
+    response.schema = None;
+    response.observation = None;
+    response.frame = None;
+    response.frame_error = response.frame_error.take().map(shorten);
+    response.state.error = response.state.error.take().map(shorten);
+    encode(&response).or_else(|_| {
+        // Reached by a bundled baseline that is larger than any settings file may be.
+        response.state.document.values.clear();
+        response.error = explain("observation, schema, frame and state values");
+        encode(&response)
+    })
 }
