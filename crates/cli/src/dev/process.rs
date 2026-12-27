@@ -24,6 +24,34 @@ pub struct Preview {
     good: Option<PathBuf>,
     built: Option<PathBuf>,
     deferred: bool,
+    /// The app has started properly, and the runner has asked it to close. Both end with it.
+    confirmed: bool,
+    asked: bool,
+    exit: Option<Exit>,
+}
+
+/// An app that ended by itself, in an orderly way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Exit {
+    /// With success: the user closed it.
+    Closed,
+    /// Only dx knows whether with success. A panic also removes the session manifest.
+    Unconfirmed,
+}
+
+impl Exit {
+    /// `None` for anything that is not certainly the user's own close, such as a crash, so
+    /// that recovery stays the default. An orderly shutdown removes the session manifest.
+    fn of(confirmed: bool, asked: bool, manifest: bool, succeeded: Option<bool>) -> Option<Self> {
+        if !confirmed || asked || manifest {
+            return None;
+        }
+        match succeeded {
+            Some(true) => Some(Self::Closed),
+            Some(false) => None,
+            None => Some(Self::Unconfirmed),
+        }
+    }
 }
 
 impl Preview {
@@ -38,6 +66,9 @@ impl Preview {
             good: None,
             built: None,
             deferred: false,
+            confirmed: false,
+            asked: false,
+            exit: None,
         };
         if result.options.sample && !result.options.run_dir.join("live.json").exists() {
             fs::write(
@@ -79,8 +110,15 @@ impl Preview {
             return Ok(true);
         }
         let pid = app.pid();
+        let succeeded = app.succeeded();
         self.app = None;
         let path = self.options.run_dir.join("session.json");
+        self.exit = Exit::of(
+            std::mem::take(&mut self.confirmed),
+            std::mem::take(&mut self.asked),
+            path.exists(),
+            succeeded,
+        );
         if path.exists() {
             let info: SessionInfo =
                 serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
@@ -94,6 +132,22 @@ impl Preview {
             fs::remove_file(path).map_err(|e| e.to_string())?;
         }
         Ok(false)
+    }
+
+    /// The app has answered and is the one the user sees. An app that ends before this failed
+    /// to start, however it ended.
+    pub fn confirm(&mut self) {
+        self.confirmed = true;
+        self.exit = None;
+    }
+
+    /// Whether the user closed the app that ran last. `succeeded` is asked once, and only if
+    /// dx started the app.
+    pub fn closed_by_user(&mut self, succeeded: impl FnOnce() -> bool) -> bool {
+        if self.exit == Some(Exit::Unconfirmed) {
+            self.exit = succeeded().then_some(Exit::Closed);
+        }
+        self.exit == Some(Exit::Closed)
     }
 
     fn stop_child(&mut self) -> Result<bool, String> {
@@ -126,6 +180,8 @@ impl Preview {
             }
             return Ok(false);
         }
+        // Set first: without an answer, the app may still have accepted the request.
+        self.asked = true;
         if !call(
             &path,
             Operation::Close,
@@ -134,6 +190,7 @@ impl Preview {
         )?
         .ok
         {
+            self.asked = false;
             return Ok(false);
         }
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -359,6 +416,50 @@ impl Drop for Preview {
         let path = self.options.run_dir.join("runner.lock");
         if fs::read(&path).ok().as_deref() == Some(&self.lock) {
             let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Exit;
+
+    #[test]
+    fn only_an_orderly_successful_exit_that_nobody_asked_for_is_the_users_close() {
+        assert_eq!(Exit::of(true, false, false, Some(true)), Some(Exit::Closed));
+        // dx started the app, so its log has the last word.
+        assert_eq!(Exit::of(true, false, false, None), Some(Exit::Unconfirmed));
+        for (confirmed, asked, manifest, succeeded, why) in [
+            (
+                true,
+                false,
+                false,
+                Some(false),
+                "a panic removes the manifest too",
+            ),
+            (
+                true,
+                false,
+                true,
+                Some(true),
+                "the session was not shut down",
+            ),
+            (
+                true,
+                false,
+                true,
+                None,
+                "a crash under dx leaves the manifest",
+            ),
+            (true, true, false, Some(true), "the runner closed it"),
+            (true, true, false, None, "the runner closed it under dx"),
+            (false, false, false, Some(true), "it ended during startup"),
+        ] {
+            assert_eq!(
+                Exit::of(confirmed, asked, manifest, succeeded),
+                None,
+                "{why}"
+            );
         }
     }
 }

@@ -1,18 +1,21 @@
 //! The patch session across one run: start, apply, pause for a rebuild, resume, disable.
 //!
-//! Three outcomes stop an edit from being patched, and they are not the same:
+//! Four outcomes stop an edit from being patched, and they are not the same:
 //! - invalid Rust (a half-finished save): keep the session, wait for the next save;
 //! - a valid edit that cannot be patched: pause, rebuild, start a new session;
+//! - an edit that dx cannot compile: pause, and let the normal Cargo build show who was at
+//!   fault. If Cargo cannot build it either, a new session starts after the corrected save;
 //! - a failure of the backend itself: disable patching for the run.
 //!
 //! A session owns a compiler tree. Its builds are always ended before the caller runs Cargo.
 //! dx itself is then left idle until its app has closed: it holds the other end of the app's
 //! stdout and stderr, so stopping it makes the app's next `println!` panic.
 use super::{
-    event,
-    hotpatch::HotSession,
+    changed, closed, event,
+    hotpatch::{Failure, HotSession},
     policy::{Sources, Verdict},
     process::Preview,
+    stopping,
 };
 use std::{
     sync::atomic::AtomicBool,
@@ -24,7 +27,54 @@ pub struct Patching {
     session: Option<HotSession>,
     /// The session no longer patches. It only keeps its app's output open.
     idle: bool,
+    trust: Trust,
+}
+
+/// Whether the patch backend may be used again in this run.
+struct Trust {
     wanted: bool,
+    /// dx could not compile code that Cargo has not judged yet.
+    doubted: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Fault {
+    Code,
+    Backend,
+}
+
+impl Trust {
+    fn new(wanted: bool) -> Self {
+        Self {
+            wanted,
+            doubted: false,
+        }
+    }
+
+    fn doubt(&mut self) {
+        self.doubted = self.wanted;
+    }
+
+    /// Cargo's result for the code that dx could not compile. `None` if there was no doubt.
+    fn judge(&mut self, built: bool) -> Option<Fault> {
+        if !std::mem::take(&mut self.doubted) {
+            return None;
+        }
+        if built {
+            self.end();
+            return Some(Fault::Backend);
+        }
+        Some(Fault::Code)
+    }
+
+    /// Drops a doubt that Cargo cannot settle.
+    fn withdraw(&mut self) {
+        self.doubted = false;
+    }
+
+    fn end(&mut self) {
+        *self = Self::new(false);
+    }
 }
 
 /// What the runner does after a save.
@@ -34,6 +84,8 @@ pub enum Next {
     /// Keep the app, the session and the last accepted sources.
     Wait,
     Rebuild,
+    /// The user stopped the runner or closed the app, so there is nothing to build.
+    Ended,
 }
 
 impl Patching {
@@ -41,17 +93,17 @@ impl Patching {
         Self {
             session: None,
             idle: false,
-            wanted,
+            trust: Trust::new(wanted),
         }
     }
 
     /// Patching is enabled for this run and no session is patching.
     pub fn should_start(&self) -> bool {
-        self.wanted && (self.session.is_none() || self.idle)
+        self.trust.wanted && (self.session.is_none() || self.idle)
     }
 
     /// Starts a session, which builds and launches the app itself. No app may be running.
-    /// On `false`, patching is disabled and the caller uses the rebuild path.
+    /// On `false`, the caller uses the rebuild path, unless the runner is stopping.
     pub fn start(
         &mut self,
         preview: &mut Preview,
@@ -67,8 +119,13 @@ impl Patching {
         )?;
         let mut session = match HotSession::launch(&preview.options, sources) {
             Ok(session) => session,
+            Err(_) if stopping(&preview.options, stop) => {
+                // Ctrl+C also ends the `cargo metadata` that a launch runs.
+                self.failed(preview, Failure::Stopped)?;
+                return Ok(false);
+            }
             Err(error) => {
-                self.wanted = false;
+                self.trust.end();
                 event(preview, "hotpatch", "unsupported", &error)?;
                 return Ok(false);
             }
@@ -78,10 +135,11 @@ impl Patching {
             preview.attach(app)?;
         }
         self.session = Some(session);
-        if let Err(error) = ready {
-            self.disable(preview, &error)?;
+        if let Err(failure) = ready {
+            self.failed(preview, failure)?;
             return Ok(false);
         }
+        preview.confirm();
         event(
             preview,
             "hotpatch",
@@ -94,7 +152,7 @@ impl Patching {
 
     pub fn update(
         &mut self,
-        preview: &Preview,
+        preview: &mut Preview,
         before: &Sources,
         after: &Sources,
         stop: &AtomicBool,
@@ -142,18 +200,88 @@ impl Patching {
                         )?;
                         Ok(Next::Applied)
                     }
-                    Err(error) => {
-                        self.disable(preview, &error)?;
-                        Ok(Next::Rebuild)
-                    }
+                    Err(failure) => self.failed(preview, failure),
                 }
             }
         }
     }
 
+    /// Answers a session start or a patch that did not succeed.
+    fn failed(&mut self, preview: &mut Preview, failure: Failure) -> Result<Next, String> {
+        let reason = match failure {
+            Failure::Stopped => {
+                event(
+                    preview,
+                    "stop",
+                    "requested",
+                    "The runner was stopped before the patch compiler finished; nothing failed",
+                )?;
+                return Ok(Next::Ended);
+            }
+            Failure::Compile => {
+                event(
+                    preview,
+                    "hotpatch",
+                    "paused",
+                    "The patch compiler could not build this code, so a normal Cargo build checks it. See hotpatch.log",
+                )?;
+                self.trust.doubt();
+                self.pause(preview)?;
+                return Ok(Next::Rebuild);
+            }
+            Failure::AppExited => {
+                // Before the session ends: dx is still there to say how its app exited.
+                preview.running()?;
+                if closed(preview) {
+                    return Ok(Next::Ended);
+                }
+                "Preview exited during hot-patching".to_owned()
+            }
+            Failure::Backend(reason) => reason,
+        };
+        self.disable(preview, &reason)?;
+        Ok(Next::Rebuild)
+    }
+
+    /// Settles a failed patch build of `sources` with the result of a Cargo build. Call it after
+    /// every Cargo build; it does nothing if the patch compiler had not failed. `false` if
+    /// Cargo built a newer save, which the next tick builds again for a new session.
+    pub fn judge(
+        &mut self,
+        preview: &Preview,
+        sources: &Sources,
+        built: bool,
+    ) -> Result<bool, String> {
+        // A quick correction, saved before Cargo read the file, must not blame the backend.
+        if built && self.trust.doubted && changed(preview, sources) {
+            self.trust.withdraw();
+            event(
+                preview,
+                "hotpatch",
+                "waiting",
+                "The source was saved again before Cargo built it, so patching resumes with that save",
+            )?;
+            return Ok(false);
+        }
+        match self.trust.judge(built) {
+            None => {}
+            Some(Fault::Code) => event(
+                preview,
+                "hotpatch",
+                "waiting",
+                "Cargo could not build this code either, so patching resumes after a corrected save",
+            )?,
+            Some(Fault::Backend) => self.disable(
+                preview,
+                "Cargo built the code that the patch compiler could not; patching is disabled for this run. See hotpatch.log",
+            )?,
+        }
+        Ok(true)
+    }
+
     /// Stops patching for the rest of the run.
     pub fn disable(&mut self, preview: &Preview, reason: &str) -> Result<(), String> {
-        self.wanted = false;
+        self.trust.end();
         event(preview, "hotpatch", "fallback", reason)?;
         self.pause(preview)
     }
@@ -234,4 +362,52 @@ fn boundaries(preview: &Preview) -> Result<(), String> {
             unpatchable.join(", ")
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_that_cargo_rejects_too_keeps_patching_for_the_corrected_save() {
+        let mut trust = Trust::new(true);
+        trust.doubt();
+        assert_eq!(trust.judge(false), Some(Fault::Code));
+        assert!(trust.wanted);
+        // The corrected save builds, and nothing is left to blame on the backend.
+        assert_eq!(trust.judge(true), None);
+        assert!(trust.wanted);
+        trust.doubt();
+        assert_eq!(trust.judge(false), Some(Fault::Code));
+        assert!(trust.wanted);
+    }
+
+    #[test]
+    fn code_that_cargo_builds_ends_patching_for_the_run() {
+        let mut trust = Trust::new(true);
+        trust.doubt();
+        assert_eq!(trust.judge(true), Some(Fault::Backend));
+        assert!(!trust.wanted);
+        assert_eq!(trust.judge(true), None);
+    }
+
+    #[test]
+    fn cargo_settles_only_a_doubt_that_still_stands() {
+        let mut trust = Trust::new(true);
+        trust.doubt();
+        trust.end();
+        assert_eq!(trust.judge(false), None);
+        assert!(!trust.wanted);
+        // A newer save says nothing about the code that dx could not compile.
+        let mut newer = Trust::new(true);
+        newer.doubt();
+        newer.withdraw();
+        assert_eq!(newer.judge(true), None);
+        assert!(newer.wanted);
+        // A run without patching never has a backend to doubt.
+        let mut off = Trust::new(false);
+        off.doubt();
+        assert_eq!(off.judge(true), None);
+        assert!(!off.wanted);
+    }
 }
