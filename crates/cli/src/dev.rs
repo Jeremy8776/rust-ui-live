@@ -61,11 +61,13 @@ fn closed(preview: &mut Preview) -> bool {
     preview.closed_by_user(|| dx_log::app_succeeded(&log))
 }
 
-/// Whether a watched file no longer has the content in `sources`.
-fn changed(preview: &Preview, sources: &policy::Sources) -> bool {
+/// Whether a watched file no longer has the content in `sources`. `None` if a file could not be
+/// read, as can happen while an editor replaces it.
+fn changed(preview: &Preview, sources: &policy::Sources) -> Option<bool> {
     watch::snapshot(&preview.options.watch)
         .and_then(|stamp| policy::read(stamp.keys().cloned()))
-        .is_ok_and(|now| !policy::changes(sources, &now).is_empty())
+        .ok()
+        .map(|now| !policy::changes(sources, &now).is_empty())
 }
 
 /// Builds with Cargo. `true` if there is a new version to show.

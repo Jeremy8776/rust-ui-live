@@ -41,6 +41,10 @@ struct Trust {
 enum Fault {
     Code,
     Backend,
+    /// Nobody's yet: Cargo built a newer save than the one dx could not compile.
+    Newer,
+    /// Nobody's yet: the sources could not be read, so what Cargo built is not known.
+    Unknown,
 }
 
 impl Trust {
@@ -55,21 +59,23 @@ impl Trust {
         self.doubted = self.wanted;
     }
 
-    /// Cargo's result for the code that dx could not compile. `None` if there was no doubt.
-    fn judge(&mut self, built: bool) -> Option<Fault> {
+    /// Settles a doubt with Cargo's result. `None` if there was none. `changed` says whether the
+    /// sources have moved on since dx read them; only a certain "no" can blame the backend.
+    fn judge(&mut self, built: bool, changed: impl FnOnce() -> Option<bool>) -> Option<Fault> {
         if !std::mem::take(&mut self.doubted) {
             return None;
         }
-        if built {
-            self.end();
-            return Some(Fault::Backend);
+        if !built {
+            return Some(Fault::Code);
         }
-        Some(Fault::Code)
-    }
-
-    /// Drops a doubt that Cargo cannot settle.
-    fn withdraw(&mut self) {
-        self.doubted = false;
+        Some(match changed() {
+            Some(true) => Fault::Newer,
+            None => Fault::Unknown,
+            Some(false) => {
+                self.end();
+                Fault::Backend
+            }
+        })
     }
 
     fn end(&mut self) {
@@ -252,19 +258,25 @@ impl Patching {
         sources: &Sources,
         built: bool,
     ) -> Result<bool, String> {
-        // A quick correction, saved before Cargo read the file, must not blame the backend.
-        if built && self.trust.doubted && changed(preview, sources) {
-            self.trust.withdraw();
-            event(
+        match self.trust.judge(built, || changed(preview, sources)) {
+            None => {}
+            // A quick correction, saved before Cargo read the file, must not blame the backend.
+            Some(Fault::Newer) => {
+                event(
+                    preview,
+                    "hotpatch",
+                    "waiting",
+                    "The source was saved again before Cargo built it, so patching resumes with that save",
+                )?;
+                return Ok(false);
+            }
+            // Show Cargo's build. If dx is at fault, the next session fails and is judged again.
+            Some(Fault::Unknown) => event(
                 preview,
                 "hotpatch",
                 "waiting",
-                "The source was saved again before Cargo built it, so patching resumes with that save",
-            )?;
-            return Ok(false);
-        }
-        match self.trust.judge(built) {
-            None => {}
+                "Cargo built the code, but the sources could not be read to compare them, so patching stays enabled",
+            )?,
             Some(Fault::Code) => event(
                 preview,
                 "hotpatch",
@@ -368,17 +380,21 @@ fn boundaries(preview: &Preview) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn same() -> Option<bool> {
+        Some(false)
+    }
+
     #[test]
     fn code_that_cargo_rejects_too_keeps_patching_for_the_corrected_save() {
         let mut trust = Trust::new(true);
         trust.doubt();
-        assert_eq!(trust.judge(false), Some(Fault::Code));
+        assert_eq!(trust.judge(false, same), Some(Fault::Code));
         assert!(trust.wanted);
         // The corrected save builds, and nothing is left to blame on the backend.
-        assert_eq!(trust.judge(true), None);
+        assert_eq!(trust.judge(true, same), None);
         assert!(trust.wanted);
         trust.doubt();
-        assert_eq!(trust.judge(false), Some(Fault::Code));
+        assert_eq!(trust.judge(false, same), Some(Fault::Code));
         assert!(trust.wanted);
     }
 
@@ -386,9 +402,9 @@ mod tests {
     fn code_that_cargo_builds_ends_patching_for_the_run() {
         let mut trust = Trust::new(true);
         trust.doubt();
-        assert_eq!(trust.judge(true), Some(Fault::Backend));
+        assert_eq!(trust.judge(true, same), Some(Fault::Backend));
         assert!(!trust.wanted);
-        assert_eq!(trust.judge(true), None);
+        assert_eq!(trust.judge(true, same), None);
     }
 
     #[test]
@@ -396,18 +412,23 @@ mod tests {
         let mut trust = Trust::new(true);
         trust.doubt();
         trust.end();
-        assert_eq!(trust.judge(false), None);
+        assert_eq!(trust.judge(false, same), None);
         assert!(!trust.wanted);
-        // A newer save says nothing about the code that dx could not compile.
-        let mut newer = Trust::new(true);
-        newer.doubt();
-        newer.withdraw();
-        assert_eq!(newer.judge(true), None);
-        assert!(newer.wanted);
+        // Neither a newer save nor an unreadable one shows that dx failed on good code.
+        for (changed, fault) in [(Some(true), Fault::Newer), (None, Fault::Unknown)] {
+            let mut trust = Trust::new(true);
+            trust.doubt();
+            assert_eq!(trust.judge(true, || changed), Some(fault));
+            assert_eq!(trust.judge(true, same), None);
+            assert!(trust.wanted);
+            // The next session can still show that the backend is at fault.
+            trust.doubt();
+            assert_eq!(trust.judge(true, same), Some(Fault::Backend));
+        }
         // A run without patching never has a backend to doubt.
         let mut off = Trust::new(false);
         off.doubt();
-        assert_eq!(off.judge(true), None);
+        assert_eq!(off.judge(true, same), None);
         assert!(!off.wanted);
     }
 }

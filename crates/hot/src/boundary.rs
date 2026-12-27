@@ -1,7 +1,8 @@
 //! The [`boundaries!`](crate::boundaries) macro and its parts.
 //!
 //! Invariants:
-//! - Without the `hotpatch` feature a boundary is exactly the function that was written.
+//! - Without the `hotpatch` feature a boundary is exactly the function that was written. No
+//!   `inline` is added; write it on the boundary if a caller in another crate needs it.
 //! - With it, each boundary becomes two functions: the body in `exported`, and an entry that
 //!   calls the body through the patch table. An attribute that decides whether or how the body
 //!   compiles must reach both. Every other attribute belongs to the entry, the function that
