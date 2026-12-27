@@ -1,11 +1,15 @@
 //! Process identities and bounded cleanup of a runner-owned compiler tree.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     process::Child,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use sysinfo::{Pid, Process, ProcessesToUpdate, System};
+
+/// Seconds by which a process start and a file time may disagree: starts are whole seconds,
+/// Linux derives them from a rounded boot time, and FAT stores file times in steps of two.
+const CLOCK_MARGIN: u64 = 5;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Identity {
@@ -23,6 +27,12 @@ impl Identity {
     }
     pub fn alive(self) -> bool {
         Self::get(self.pid).is_some_and(|p| p.start == self.start)
+    }
+    /// Whether this process certainly started after `time`, so that it cannot have written a
+    /// file last changed then. `false` when either time is unknown (recorded as zero).
+    pub fn started_after(self, time: SystemTime) -> bool {
+        time.duration_since(UNIX_EPOCH)
+            .is_ok_and(|t| !t.is_zero() && self.start > t.as_secs().saturating_add(CLOCK_MARGIN))
     }
     /// `PID START` for a lock file. The start time tells a recycled PID from the owner.
     pub fn stamp(self) -> String {
@@ -59,32 +69,69 @@ impl App {
     }
 }
 
-fn descendants(system: &System, root: Pid) -> BTreeSet<Pid> {
-    let mut result = BTreeSet::from([root]);
+/// `root` and everything it started, from `(PID, parent PID, start time)` rows.
+///
+/// A parent PID alone proves nothing on Windows: a process keeps the PID of a dead parent, and
+/// Windows gives that PID to a new process. A real child cannot have started before its parent,
+/// so an older one is a stranger, and so is everything reached only through it. Times are whole
+/// seconds, so an equal start counts as a child.
+///
+/// An unknown start is zero (no permission to open the process). Such a process is not owned,
+/// nor is anything below it: the caller kills what is returned, and a compiler left running
+/// does less harm than a stopped stranger. For the root only, `earliest` replaces an unknown
+/// start; with neither, the root stands alone.
+fn tree(processes: &[(Pid, Option<Pid>, u64)], root: Pid, earliest: u64) -> BTreeSet<Pid> {
+    let root_start = processes
+        .iter()
+        .find(|(pid, _, start)| *pid == root && *start != 0)
+        .map_or(earliest, |(_, _, start)| *start);
+    let mut owned = BTreeMap::from([(root, root_start)]);
     loop {
-        let before = result.len();
-        for (pid, p) in system.processes() {
-            if p.parent().is_some_and(|p| result.contains(&p)) {
-                result.insert(*pid);
+        let before = owned.len();
+        for (pid, parent, start) in processes {
+            let started_by_owned = parent
+                .and_then(|parent| owned.get(&parent))
+                .is_some_and(|parent_start| *parent_start != 0 && parent_start <= start);
+            if started_by_owned {
+                owned.entry(*pid).or_insert(*start);
             }
         }
-        if before == result.len() {
-            return result;
+        if before == owned.len() {
+            return owned.into_keys().collect();
         }
     }
+}
+
+fn descendants(system: &System, root: Pid, earliest: u64) -> BTreeSet<Pid> {
+    let processes: Vec<_> = system
+        .processes()
+        .iter()
+        .map(|(pid, p)| (*pid, p.parent(), p.start_time()))
+        .collect();
+    tree(&processes, root, earliest)
+}
+
+/// The supervisor and everything it started. A supervisor that has exited is no longer listed,
+/// but its compilers may still run and must be found. It cannot have started before this
+/// runner, and its open handle keeps Windows from reusing its PID in the meantime.
+fn supervised(system: &System, child: &Child) -> BTreeSet<Pid> {
+    let runner_start = system
+        .process(Pid::from_u32(std::process::id()))
+        .map_or(0, Process::start_time);
+    descendants(system, Pid::from_u32(child.id()), runner_start)
 }
 
 pub fn owns(child: &Child, pid: u32) -> bool {
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
-    descendants(&system, Pid::from_u32(child.id())).contains(&Pid::from_u32(pid))
+    supervised(&system, child).contains(&Pid::from_u32(pid))
 }
 
 /// The supervisor and everything it started, without the preserved app's own tree.
 fn owned_tree(system: &System, child: &Child, preserve: Option<Identity>) -> BTreeSet<Pid> {
-    let mut owned = descendants(system, Pid::from_u32(child.id()));
+    let mut owned = supervised(system, child);
     if let Some(app) = preserve.filter(|p| p.alive()) {
-        for pid in descendants(system, Pid::from_u32(app.pid)) {
+        for pid in descendants(system, Pid::from_u32(app.pid), app.start) {
             owned.remove(&pid);
         }
     }
@@ -212,6 +259,74 @@ mod tests {
             thread::sleep(Duration::from_millis(25));
         }
         panic!("the supervisor started nothing");
+    }
+
+    fn pids<const N: usize>(pids: [u32; N]) -> BTreeSet<Pid> {
+        pids.map(Pid::from_u32).into()
+    }
+
+    fn row(pid: u32, parent: u32, start: u64) -> (Pid, Option<Pid>, u64) {
+        (Pid::from_u32(pid), Some(Pid::from_u32(parent)), start)
+    }
+
+    #[test]
+    fn a_process_older_than_the_parent_it_names_is_a_stranger_with_all_its_children() {
+        let supervisor = Pid::from_u32(10);
+        let processes = [
+            // Children first, so the result cannot depend on the order of the table.
+            row(12, 11, 105),
+            row(11, 10, 100),
+            row(10, 1, 100),
+            // PID 10 belonged to the dead parent of 20 before the supervisor got it.
+            row(21, 20, 120),
+            row(20, 10, 50),
+            // The same, further down: 12 is a compiler with a recycled PID.
+            row(23, 22, 130),
+            row(22, 12, 104),
+            // The start time could not be read.
+            row(31, 30, 130),
+            row(30, 11, 0),
+        ];
+        assert_eq!(tree(&processes, supervisor, 1), pids([10, 11, 12]));
+    }
+
+    #[test]
+    fn a_supervisor_with_an_unknown_start_owns_only_what_is_newer_than_the_runner() {
+        let supervisor = Pid::from_u32(10);
+        let gone = [row(12, 11, 105), row(11, 10, 100), row(20, 10, 50)];
+        assert_eq!(tree(&gone, supervisor, 90), pids([10, 11, 12]));
+        assert_eq!(tree(&gone, supervisor, 0), pids([10]));
+        let unreadable = [row(10, 1, 0), row(11, 10, 100), row(20, 10, 50)];
+        assert_eq!(tree(&unreadable, supervisor, 90), pids([10, 11]));
+        assert_eq!(tree(&unreadable, supervisor, 0), pids([10]));
+    }
+
+    #[test]
+    fn a_process_started_after_a_time_only_when_both_are_known_and_clearly_apart() {
+        let time = UNIX_EPOCH + Duration::from_secs(1000);
+        let started = |start| Identity { pid: 1, start }.started_after(time);
+        assert!(started(1001 + CLOCK_MARGIN));
+        assert!(!started(1000 + CLOCK_MARGIN) && !started(900) && !started(0));
+        let process = Identity {
+            pid: 1,
+            start: 1000,
+        };
+        assert!(!process.started_after(UNIX_EPOCH));
+        assert!(!process.started_after(UNIX_EPOCH - Duration::from_secs(1)));
+    }
+
+    /// Unix gives orphans a new parent, so only Windows can still find them.
+    #[cfg(windows)]
+    #[test]
+    fn a_build_whose_supervisor_has_exited_is_still_stopped() {
+        let mut child = supervisor();
+        let build = build_of(&child);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let survived = build.alive();
+        stop_compilers(&mut child, None).unwrap();
+        assert!(survived);
+        assert!(!build.alive());
     }
 
     #[test]

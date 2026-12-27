@@ -189,18 +189,18 @@ impl Preview {
             .run_dir
             .join(format!("preview-{suffix}{}", std::env::consts::EXE_SUFFIX));
         fs::copy(built, &next).map_err(|e| e.to_string())?;
-        if !self.stop_child()? {
-            fs::remove_file(next).map_err(|e| e.to_string())?;
-            return Ok(false);
+        match self.stop_child() {
+            Ok(true) => {}
+            kept => {
+                // The old app stays, and the next attempt copies the executable again.
+                let _ = fs::remove_file(next);
+                return kept;
+            }
         }
         self.deferred = false;
-        match self.launch(&next, false) {
-            Ok(()) => {}
-            Err(error) if self.options.sample && !self.running()? => {
-                events::record(&self.options.run_dir, "restore", "failed", &error)?;
-                self.cold_start(&next)?;
-            }
-            Err(error) => return Err(error),
+        if let Err(error) = self.start(&next, "restore") {
+            self.discard_unless_running(&next);
+            return Err(error);
         }
         if let Some(old) = self.good.replace(next.clone())
             && old != next
@@ -214,6 +214,25 @@ impl Preview {
             "New process acknowledged its session; host controls restoration",
         )?;
         Ok(true)
+    }
+
+    /// Launches with restoration. A sample that exits is tried once more without it.
+    fn start(&mut self, executable: &std::path::Path, step: &str) -> Result<(), String> {
+        match self.launch(executable, false) {
+            Err(error) if self.options.sample && !self.running()? => {
+                events::record(&self.options.run_dir, step, "failed", &error)?;
+                self.cold_start(executable)
+            }
+            result => result,
+        }
+    }
+
+    /// Removes a copied executable that failed to start. An app left running for inspection
+    /// keeps its file; the next run removes it.
+    fn discard_unless_running(&mut self, executable: &std::path::Path) {
+        if matches!(self.running(), Ok(false)) {
+            let _ = fs::remove_file(executable);
+        }
     }
 
     fn cold_start(&mut self, executable: &std::path::Path) -> Result<(), String> {
@@ -326,14 +345,7 @@ impl Preview {
             "trying",
             "Restoring the most recent verified executable on disk; in-memory-only patches are not in this file",
         )?;
-        match self.launch(&good, false) {
-            Ok(()) => {}
-            Err(error) if self.options.sample && !self.running()? => {
-                events::record(&self.options.run_dir, "last-good-restore", "failed", &error)?;
-                self.cold_start(&good)?;
-            }
-            Err(error) => return Err(error),
-        }
+        self.start(&good, "last-good-restore")?;
         events::record(
             &self.options.run_dir,
             "last-good",
@@ -360,5 +372,53 @@ impl Drop for Preview {
         if fs::read(&path).ok().as_deref() == Some(&self.lock) {
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_that_cannot_start_leaves_no_executable_unless_its_app_still_runs() {
+        let dir = std::env::temp_dir().join(format!("rust-ui-live-start-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let options = Options::parse(vec![
+            "--manifest-path".into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into(),
+            "--package".into(),
+            "app".into(),
+            "--run-dir".into(),
+            dir.to_str().unwrap().into(),
+            "--".into(),
+            "{session}".into(),
+        ]);
+        let mut preview = Preview::new(options.unwrap().unwrap()).unwrap();
+        let built = dir.join("built");
+        fs::write(&built, "not a program").unwrap();
+        preview.built = Some(built);
+        let error = preview.replace().unwrap_err();
+        assert!(error.contains("Cannot start preview"), "{error}");
+        let copies = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("preview-")
+            })
+            .count();
+        assert_eq!(copies, 0);
+
+        // This process stands in for an app that runs but never opened its session.
+        let copy = dir.join("preview-1");
+        fs::write(&copy, "x").unwrap();
+        preview.app = Identity::get(std::process::id()).map(App::Attached);
+        preview.discard_unless_running(&copy);
+        assert!(copy.exists());
+        preview.app = None;
+        preview.discard_unless_running(&copy);
+        assert!(!copy.exists());
+
+        drop(preview);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
