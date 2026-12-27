@@ -96,8 +96,9 @@ The cost: a compiler that hangs is not timed out. Stop the runner in that case. 
 
 The cost: after a type error, the corrected save is a rebuild and restart, not a patch.
 
-<!-- coordinator: confirm for dx-launched apps -->
-**Closing the window.** The runner treated every exit of the app as a crash, so it rebuilt and reopened an app that the user had closed. For an app that the runner launches itself, a success exit status together with a removed session manifest now counts as a normal close and ends the run. Any other exit is recovered as before.
+**Closing the window.** The runner treated every exit of the app as a crash, so it rebuilt and reopened an app that the user had closed. A success exit status together with a removed session manifest now counts as a normal close and ends the run, recorded as `app: closed`. When dx launched the app, only dx has the exit status, so the runner looks for dx's own `exited gracefully` line in `hotpatch.log`. Without that line the exit is a crash. This also applies while a build runs or a restart is deferred. Any other exit is recovered as before.
+
+**Stopping during a patch.** This is recorded as `stop: requested`, not as a failed patch, and starts no rebuild.
 
 **`const fn` bodies.** An edit to the body of a `const fn` now needs a rebuild and restart. Such a function can decide a type's layout, for example through an array length, and the syntax check compared only declarations.
 

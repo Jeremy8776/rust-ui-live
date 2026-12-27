@@ -52,7 +52,7 @@ rust_ui_live_hot::boundaries! {
 }
 ```
 
-Call them as ordinary functions: `live::dialogs(self, &ctx, host)`. The method itself can stay private. Choose a few boundaries high in the UI tree (a page, a panel, a dialog layer), not one per widget. Arguments are plain names, and generics and `impl Trait` are not supported. Attributes such as `#[cfg]` on a boundary also apply to its compiled body.
+Call them as ordinary functions: `live::dialogs(self, &ctx, host)`. The method itself can stay private. Choose a few boundaries high in the UI tree (a page, a panel, a dialog layer), not one per widget. Arguments are plain names, and generics and `impl Trait` are not supported. `#[cfg]`, `#[cfg_attr]` and lint attributes on a boundary also apply to its compiled body. Put `#[track_caller]` or `#[target_feature]` on a function that the boundary calls instead.
 
 ## 3. Connect at startup
 

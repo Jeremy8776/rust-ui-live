@@ -21,7 +21,7 @@ Keep the window open and edit `examples/egui-preview/src/main.rs` or `examples/e
 
 Use `--sample iced` for the Iced example. Run the built CLI directly so a wrapping `cargo run` does not compete with the runner's own builds. Each build targets one package with eight jobs.
 
-The runner prints its session directory. You can reuse that directory after the run ends. Use another `--run-dir PATH` for a second session at the same time. Stop with Ctrl+C, a `stop` file in that directory, or by closing the window of an app the runner launched. An unsaved presentation preview is left open for you to save or revert. With code hot-patching, the runner also stays until you do; press Ctrl+C again, or create the `stop` file again, to stop it at once.
+The runner prints its session directory. You can reuse that directory after the run ends. Use another `--run-dir PATH` for a second session at the same time. Stop with Ctrl+C, a `stop` file in that directory, or by closing the app's window. An unsaved presentation preview is left open for you to save or revert. With code hot-patching, the runner also stays until you do; press Ctrl+C again, or create the `stop` file again, to stop it at once.
 
 ## Try code hot-patching
 
@@ -64,8 +64,7 @@ Edit a function body in `examples/egui-library/ui/src/live.rs` and save. The sam
 | Failed sample restoration or app startup | Try bounded recovery, including a sample cold start with a state backup or the last verified executable. |
 | App window closed normally | End the run. A crash is recovered instead. |
 
-<!-- coordinator: confirm for dx-launched apps -->
-A normal close means that the app exits with success and has removed its session manifest. This applies to apps that the runner launches itself.
+A normal close means that the app exits with success and has removed its session manifest. With code hot-patching, dx launches the app, so the runner reads the exit result from its log. Without that result, the exit counts as a crash.
 
 Use `--restart-only` to select rebuilding explicitly, `--dx PATH` for a different patch-tool location, or `--patch-timeout-ms N` to change the acknowledgement deadline. Decisions are printed and recorded in `RUN_DIR/updates.jsonl`; compiler and app logs are stored beside it. Recovery does not repeatedly restart a broken app.
 

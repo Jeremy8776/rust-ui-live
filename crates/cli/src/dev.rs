@@ -1,6 +1,8 @@
 //! Ordered updates: host data reload, acknowledged code patch, rebuild/restart, recovery.
 mod diagnostics;
+mod dx_log;
 mod events;
+mod exit;
 mod finish;
 mod hotpatch;
 mod lock;
@@ -52,29 +54,66 @@ fn event(preview: &Preview, step: &str, outcome: &str, reason: &str) -> Result<(
     events::record(&preview.options.run_dir, step, outcome, reason)
 }
 
-fn build(preview: &mut Preview) -> Result<bool, String> {
+/// Whether the user closed the app that ran last. Then the run ends instead of opening the
+/// window again. A crash, a failed start and the runner's own closes do not count.
+fn closed(preview: &mut Preview) -> bool {
+    let log = preview.options.run_dir.join("hotpatch.log");
+    preview.closed_by_user(|| dx_log::app_succeeded(&log))
+}
+
+/// Whether a watched file no longer has the content in `sources`.
+fn changed(preview: &Preview, sources: &policy::Sources) -> bool {
+    watch::snapshot(&preview.options.watch)
+        .and_then(|stamp| policy::read(stamp.keys().cloned()))
+        .is_ok_and(|now| !policy::changes(sources, &now).is_empty())
+}
+
+/// Builds with Cargo. `true` if there is a new version to show.
+fn build(
+    preview: &mut Preview,
+    patching: &mut Patching,
+    sources: &policy::Sources,
+    stop: &AtomicBool,
+) -> Result<bool, String> {
     event(
         preview,
         "build",
         "trying",
         "Building the affected package with one Cargo process and eight jobs",
     )?;
-    match preview.build() {
-        Ok(true) => Ok(true),
-        result => {
-            let reason = result.err().unwrap_or_else(|| "Build failed; previous preview kept. See build.log; fix the source and save again".into());
-            event(preview, "build", "failed", &reason)?;
-            if !preview.running()? {
-                recover(preview)?;
-            }
-            Ok(false)
-        }
+    let result = preview.build();
+    let built = matches!(result, Ok(true));
+    if !built {
+        let reason = result.err().unwrap_or_else(|| {
+            "Build failed; previous preview kept. See build.log; fix the source and save again"
+                .into()
+        });
+        event(preview, "build", "failed", &reason)?;
     }
+    if stopping(&preview.options, stop) {
+        // Ctrl+C also ends Cargo, so this result says nothing about the code.
+        return Ok(built);
+    }
+    let current = patching.judge(preview, sources, built)?;
+    if !built && !preview.running()? {
+        recover(preview)?;
+    }
+    Ok(built && current)
 }
 
+/// Opens the last verified version, unless the app is gone because the user closed it.
 fn recover(preview: &mut Preview) -> Result<(), String> {
+    if let Err(error) = preview.running() {
+        return event(preview, "recovery", "waiting", &error);
+    }
+    if closed(preview) {
+        return Ok(());
+    }
     match preview.recover() {
-        Ok(true) => Ok(()),
+        Ok(true) => {
+            preview.confirm();
+            Ok(())
+        }
         result => event(
             preview,
             "recovery",
@@ -99,8 +138,8 @@ fn watch_retry(preview: &Preview, failed: &mut bool, error: &str) -> Result<(), 
     Ok(())
 }
 
-fn stopping(preview: &Preview, stop: &AtomicBool) -> bool {
-    stop.load(Ordering::Relaxed) || preview.options.run_dir.join("stop").exists()
+fn stopping(options: &Options, stop: &AtomicBool) -> bool {
+    stop.load(Ordering::Relaxed) || options.run_dir.join("stop").exists()
 }
 
 /// Moves to the version just built. `false` while an unsaved preview defers the restart;
@@ -116,9 +155,11 @@ fn restart(
     let applied = if patching.should_start() {
         match preview.close() {
             Ok(true) => {
-                if patching.start(preview, sources, stop)? || stopping(preview, stop) {
+                if patching.start(preview, sources, stop)? || stopping(&preview.options, stop) {
                     return Ok(true);
                 }
+                // Cargo has just built this code.
+                patching.judge(preview, sources, true)?;
                 preview.replace()
             }
             other => other,
@@ -126,12 +167,20 @@ fn restart(
     } else {
         preview.replace()
     };
-    applied.or_else(|error| {
-        event(preview, "restart", "failed", &error)?;
-        recover(preview)?;
-        *recovered_crash = true;
-        Ok(true)
-    })
+    match applied {
+        Ok(applied) => {
+            if applied {
+                preview.confirm();
+            }
+            Ok(applied)
+        }
+        Err(error) => {
+            event(preview, "restart", "failed", &error)?;
+            recover(preview)?;
+            *recovered_crash = true;
+            Ok(true)
+        }
+    }
 }
 
 fn drive(preview: &mut Preview, patching: &mut Patching, stop: &AtomicBool) -> Result<(), String> {
@@ -154,23 +203,39 @@ fn drive(preview: &mut Preview, patching: &mut Patching, stop: &AtomicBool) -> R
             "Experimental code patching is disabled; using rebuild/restart",
         )?;
     }
-    if stopping(preview, stop) {
+    if stopping(&preview.options, stop) {
         return Ok(());
     }
     // A finished build that no running app shows yet.
-    let mut pending = !patched && build(preview)?;
+    let mut pending = !patched && build(preview, patching, &sources, stop)?;
     let mut recovered_crash = false;
     let mut watch_failed = false;
     loop {
-        if stopping(preview, stop) {
+        if stopping(&preview.options, stop) {
+            break;
+        }
+        if pending {
+            // The app may have ended while Cargo ran. After a crash the restart opens the new
+            // version; after a normal close nothing may open.
+            preview.running()?;
+        }
+        if closed(preview) {
+            event(
+                preview,
+                "app",
+                "closed",
+                "The app was closed normally, so the runner stops",
+            )?;
             break;
         }
         if pending {
             pending = !restart(preview, patching, &sources, stop, &mut recovered_crash)?;
         }
-        patching.release()?;
         thread::sleep(Duration::from_millis(300));
         if preview.has_app() && !preview.running()? {
+            if closed(preview) {
+                continue;
+            }
             patching.disable(preview, "The app exited; patching is disabled for this run")?;
             if recovered_crash {
                 event(
@@ -181,7 +246,7 @@ fn drive(preview: &mut Preview, patching: &mut Patching, stop: &AtomicBool) -> R
                 )?;
             } else {
                 recovered_crash = true;
-                pending = build(preview)?;
+                pending = build(preview, patching, &sources, stop)?;
                 if !pending {
                     // The recovered executable predates any patches, so even a save that only
                     // returns to the last patched source must count as a change.
@@ -189,6 +254,8 @@ fn drive(preview: &mut Preview, patching: &mut Patching, stop: &AtomicBool) -> R
                 }
             }
         }
+        // After the check above: an idle dx still has to log how its app exited.
+        patching.release()?;
         let watch_root = &preview.options.watch;
         let current = match watch::snapshot(watch_root) {
             Ok(current) => current,
@@ -230,8 +297,11 @@ fn drive(preview: &mut Preview, patching: &mut Patching, stop: &AtomicBool) -> R
             continue;
         }
         sources = next;
-        if matches!(next_step, Next::Rebuild) && !stopping(preview, stop) {
-            pending = build(preview)?;
+        if matches!(next_step, Next::Rebuild) && !stopping(&preview.options, stop) {
+            preview.running()?;
+            if !closed(preview) {
+                pending = build(preview, patching, &sources, stop)?;
+            }
         }
     }
     Ok(())

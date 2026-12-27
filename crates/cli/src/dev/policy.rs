@@ -121,7 +121,7 @@ fn examine(
     }
     if old.tokens != new.tokens {
         return Err(Refusal::Ineligible(
-            "types, signatures, imports or declarations changed",
+            "types, signatures, imports, const functions or declarations changed",
         ));
     }
     Ok(false)
@@ -130,7 +130,9 @@ fn examine(
 struct FileShape {
     /// The whole file without comments and spacing. Doc comments are code.
     code: String,
-    /// The file's declarations, with function bodies emptied.
+    /// The file's declarations, with function bodies emptied. A `const fn` keeps its body: its
+    /// result can decide an array length or another part of a type's layout, and state made with
+    /// the old layout must not be read with the new one.
     tokens: String,
     /// Every item declared inside a function, in order. An unchanged one is as safe to patch
     /// around as an unchanged item outside it.
@@ -184,10 +186,14 @@ impl Shape {
 }
 impl VisitMut for Shape {
     fn visit_item_fn_mut(&mut self, item: &mut syn::ItemFn) {
-        self.body(&mut item.block);
+        if item.sig.constness.is_none() {
+            self.body(&mut item.block);
+        }
     }
     fn visit_impl_item_fn_mut(&mut self, item: &mut syn::ImplItemFn) {
-        self.body(&mut item.block);
+        if item.sig.constness.is_none() {
+            self.body(&mut item.block);
+        }
     }
     /// `rust_ui_live_hot::boundaries! { pub fn ... }` holds ordinary functions, so a body-only
     /// edit inside it is as patchable as one outside. Any other macro stays opaque: a change
@@ -210,7 +216,9 @@ impl VisitMut for Shape {
         }
     }
     fn visit_trait_item_fn_mut(&mut self, item: &mut syn::TraitItemFn) {
-        if let Some(block) = &mut item.default {
+        if item.sig.constness.is_none()
+            && let Some(block) = &mut item.default
+        {
             self.body(block);
         }
     }
@@ -280,6 +288,31 @@ mod tests {
             ("label(1);", "label(1); struct New;"),
         ] {
             assert!(!can_patch(old, &old.replace(from, to)), "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn a_const_function_body_blocks_a_patch_only_when_it_changes() {
+        for place in [
+            "const fn cells() -> usize { 3 } struct Grid([u8; cells()]);",
+            "impl Grid { const fn cells() -> usize { 3 } }",
+            "trait Grid { const fn cells() -> usize { 3 } }",
+            "mod grid { pub const unsafe fn cells() -> usize { 3 } }",
+            "boundaries! { pub const fn cells() -> usize { 3 } }",
+        ] {
+            let old = format!("{place} fn draw() {{ label(1); }}");
+            assert!(
+                can_patch(&old, &old.replace("label(1)", "label(2)")),
+                "{place}"
+            );
+            let resized = old.replace("{ 3 }", "{ 4 }");
+            assert!(
+                matches!(
+                    judge(&[("src/ui.rs", &old)], &[("src/ui.rs", &resized)]),
+                    Verdict::Ineligible(_)
+                ),
+                "{place}"
+            );
         }
     }
 

@@ -67,6 +67,14 @@ impl App {
             Self::Attached(i) => Ok(i.alive()),
         }
     }
+    /// Whether an app that has ended reported success. `None` if its parent is dx, not the
+    /// runner: only the parent gets the exit status.
+    pub fn succeeded(&mut self) -> Option<bool> {
+        match self {
+            Self::Child(c) => c.try_wait().ok().flatten().map(|s| s.success()),
+            Self::Attached(_) => None,
+        }
+    }
 }
 
 /// `root` and everything it started, from `(PID, parent PID, start time)` rows.
