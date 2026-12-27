@@ -45,122 +45,13 @@
 //!   then calls into the one registry in the executable instead of a copy of its own.
 //! - The check reads files and never fails the app: every error ends as "unchecked".
 
+mod boundary;
 #[cfg(any(feature = "hotpatch", test))]
 mod pdb;
 #[cfg(any(feature = "hotpatch", test))]
 mod pe;
 #[cfg(any(feature = "hotpatch", test))]
 mod registry;
-
-/// Declares hot-patch boundaries. Use it once per module, in a module that is public all the
-/// way from the crate root.
-///
-/// Each boundary is written `pub fn name(arg: Type, ...) -> Return { body }` and is called as
-/// an ordinary function. For a method, take the receiver as the first argument and forward to
-/// it. Arguments are plain names, without patterns or `mut`. Generic functions and
-/// `impl Trait` are not supported, because neither has one exported symbol.
-///
-/// With the `hotpatch` feature the body is compiled into `exported::name`, a `pub` function
-/// that is never inlined, and `name` calls it through the patch table.
-///
-/// The macro cannot see whether the module itself is public. If it is not, the function can
-/// still lose its public symbol; the check that runs when the app starts reports that case
-/// (see [`unpatchable_boundaries`]).
-///
-/// A boundary that is not `pub` is rejected at compile time:
-///
-/// ```compile_fail
-/// pub mod live {
-///     rust_ui_live_hot::boundaries! {
-///         pub(crate) fn page(value: u32) -> u32 { value }
-///     }
-/// }
-/// ```
-#[macro_export]
-macro_rules! boundaries {
-    ($(
-        $(#[$meta:meta])*
-        $vis:ident $keyword:ident $name:ident $args:tt $(-> $ret:ty)? $body:block
-    )+) => {
-        $( $crate::__must_be_pub_fn!($vis $keyword $name); )+
-        $crate::__boundaries! {
-            $( $(#[$meta])* $vis $keyword $name $args $(-> $ret)? $body )+
-        }
-    };
-    ($($other:tt)*) => {
-        compile_error!(
-            "write each boundary as `pub fn name(arg: Type, ...) -> Return { body }`:              plain argument names, no generics, and `pub` so the function has a public symbol"
-        );
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __must_be_pub_fn {
-    (pub fn $name:ident) => {};
-    ($vis:ident $keyword:ident $name:ident) => {
-        compile_error!(concat!(
-            "boundary `",
-            stringify!($name),
-            "` must be `pub fn`: only an exported function can be hot-patched"
-        ));
-    };
-}
-
-/// Live version: the body is an exported function, the entry calls it through the patch table.
-#[cfg(feature = "hotpatch")]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __boundaries {
-    ($(
-        $(#[$meta:meta])*
-        $vis:ident $keyword:ident $name:ident $args:tt $(-> $ret:ty)? $body:block
-    )+) => {
-        #[doc(hidden)]
-        pub mod exported {
-            #[allow(unused_imports)]
-            use super::*;
-            $(
-                #[inline(never)]
-                $vis $keyword $name $args $(-> $ret)? $body
-            )+
-        }
-        $( $crate::__entry! { [$(#[$meta])*] $name $args [$($ret)?] } )+
-    };
-}
-
-#[cfg(feature = "hotpatch")]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __entry {
-    ([$(#[$meta:meta])*] $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) [$($ret:ty)?]) => {
-        $(#[$meta])*
-        pub fn $name($($arg: $ty),*) $(-> $ret)? {
-            $crate::call(
-                concat!(module_path!(), "::", stringify!($name)),
-                exported::$name as fn($($ty),*) $(-> $ret)?,
-                ($($arg,)*),
-            )
-        }
-    };
-}
-
-/// Plain version: each boundary is exactly the function that was written.
-#[cfg(not(feature = "hotpatch"))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __boundaries {
-    ($(
-        $(#[$meta:meta])*
-        $vis:ident $keyword:ident $name:ident $args:tt $(-> $ret:ty)? $body:block
-    )+) => {
-        $(
-            $(#[$meta])*
-            #[inline]
-            $vis $keyword $name $args $(-> $ret)? $body
-        )+
-    };
-}
 
 #[cfg(feature = "hotpatch")]
 mod live {
@@ -210,20 +101,13 @@ mod live {
     }
 
     fn load_symbols() -> Result<crate::pdb::Publics, String> {
-        let open = |path: &std::path::Path| {
-            std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))
-        };
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        let wanted = crate::pe::pdb_ref(&mut open(&exe)?)?;
-        let mut last = format!("{} was not found", wanted.path.display());
-        for path in crate::pe::candidates(&exe, &wanted.path) {
-            let mut file = std::io::BufReader::new(open(&path)?);
-            match crate::pdb::read(&mut file, &wanted.identity) {
-                Ok(publics) => return Ok(publics),
-                Err(error) => last = format!("{}: {error}", path.display()),
-            }
-        }
-        Err(last)
+        let mut file =
+            std::fs::File::open(&exe).map_err(|error| format!("{}: {error}", exe.display()))?;
+        let wanted = crate::pe::pdb_ref(&mut file)?;
+        let candidates = crate::pe::candidates(&exe, &wanted.path);
+        crate::pdb::read_first(&candidates, &wanted.identity)
+            .unwrap_or_else(|| Err(format!("{} was not found", wanted.path.display())))
     }
 
     pub fn connect(on_patch: impl Fn() + Send + Sync + 'static) {
@@ -393,48 +277,19 @@ plain!(A, B, C, D, E, G, H);
 #[cfg(not(feature = "hotpatch"))]
 plain!(A, B, C, D, E, G, H, I);
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "hotpatch")))]
 mod tests {
-    pub struct Pane {
-        pub drawn: Vec<String>,
-    }
-    impl Pane {
-        fn row(&mut self, text: &str) -> usize {
-            self.drawn.push(text.to_owned());
-            self.drawn.len()
-        }
-    }
-
-    pub mod live {
-        use super::Pane;
-        crate::boundaries! {
-            pub fn nothing() {}
-            pub fn row(this: &mut Pane, text: &str) -> usize { this.row(text) }
-            pub fn page(this: &mut Pane) {
-                nothing();
-                row(this, "one");
-                row(this, "two");
-            }
-        }
-    }
-
-    #[test]
-    fn boundaries_cover_methods_free_functions_and_nesting() {
-        let mut pane = Pane { drawn: vec![] };
-        live::nothing();
-        live::page(&mut pane);
-        assert_eq!(live::row(&mut pane, "three"), 3);
-        assert_eq!(pane.drawn, ["one", "two", "three"]);
-    }
-
-    #[cfg(not(feature = "hotpatch"))]
     #[test]
     fn a_function_pointer_boundary_borrows_like_a_plain_call() {
-        fn push(pane: &mut Pane, text: &str) {
-            pane.drawn.push(text.into());
+        fn push(drawn: &mut Vec<String>, text: &str) {
+            drawn.push(text.into());
         }
-        let mut pane = Pane { drawn: vec![] };
-        crate::call("push", push as fn(&mut Pane, &str), (&mut pane, "x"));
-        assert_eq!(pane.drawn, ["x"]);
+        let mut drawn = vec![];
+        crate::call(
+            "push",
+            push as fn(&mut Vec<String>, &str),
+            (&mut drawn, "x"),
+        );
+        assert_eq!(drawn, ["x"]);
     }
 }

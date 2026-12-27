@@ -7,7 +7,9 @@
 //! Layout reference: LLVM's "The PDB File Format" (MSF, DBI stream, public symbols).
 use std::{
     collections::HashMap,
-    io::{Read, Seek, SeekFrom},
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom},
+    path::PathBuf,
 };
 
 const MAGIC: &[u8; 32] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
@@ -40,6 +42,23 @@ impl Publics {
     pub fn main(&self) -> Option<u32> {
         self.main
     }
+}
+
+/// Reads the first of `paths` that opens and belongs to the executable. A file that is locked,
+/// damaged or stale must not hide a good one after it. The error is that of the last path
+/// tried; `None` means there was no path to try.
+pub fn read_first(paths: &[PathBuf], identity: &[u8; 16]) -> Option<Result<Publics, String>> {
+    let mut last = None;
+    for path in paths {
+        let result = File::open(path)
+            .map_err(io)
+            .and_then(|file| read(&mut BufReader::new(file), identity));
+        match result {
+            Ok(publics) => return Some(Ok(publics)),
+            Err(error) => last = Some(Err(format!("{}: {error}", path.display()))),
+        }
+    }
+    last
 }
 
 /// Reads the public symbols. `identity` is the identifier the executable records for its
@@ -314,5 +333,21 @@ pub mod tests {
         let file = build(&[0x1000], &[(1, 0, "main")]);
         let error = super::read(&mut Cursor::new(file), &[8; 16]).unwrap_err();
         assert!(error.contains("different build"));
+    }
+
+    #[test]
+    fn a_candidate_that_cannot_be_opened_does_not_hide_a_good_one() {
+        let dir = std::env::temp_dir().join(format!("rust-ui-live-pdb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [gone, damaged, good] = ["gone", "damaged", "good"].map(|name| dir.join(name));
+        std::fs::write(&damaged, b"MZ not a pdb").unwrap();
+        std::fs::write(&good, build(&[0x1000], &[(1, 0x40, "main")])).unwrap();
+        let found = read_first(&[gone.clone(), damaged.clone(), good], &IDENTITY);
+        let none_good = read_first(&[damaged, gone.clone()], &IDENTITY);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.unwrap().unwrap().main(), Some(0x1040));
+        let error = none_good.unwrap().unwrap_err();
+        assert!(error.starts_with(&gone.display().to_string()), "{error}");
+        assert!(read_first(&[], &IDENTITY).is_none());
     }
 }
