@@ -1,5 +1,5 @@
-use super::{Fixture, document, schema, text};
-use crate::{EditSession, Operation, Runtime, call};
+use super::{Fixture, document, schema, text, text_schema, titled};
+use crate::{EditSession, LiveFile, Operation, Runtime, call, file::MAX_BYTES};
 use serde_json::json;
 use std::fs;
 
@@ -80,6 +80,57 @@ fn preview_can_create_a_missing_settings_file_explicitly() {
         schema().parse(&fs::read(fixture.path()).unwrap()).unwrap(),
         document(20)
     );
+}
+
+#[test]
+fn saving_never_replaces_a_file_that_is_invalid_on_disk() {
+    let fixture = Fixture::new();
+    fixture.write(&text(12));
+    let mut edit = EditSession::new(fixture.loader());
+    let half_typed = "{ \"half\": ";
+    fixture.write(half_typed);
+    edit.poll();
+    edit.preview(edit.snapshot().revision, patch(20)).unwrap();
+    let error = edit.save(edit.snapshot().revision).unwrap_err();
+    assert!(error.contains("invalid"), "{error}");
+    assert_eq!(fs::read_to_string(fixture.path()).unwrap(), half_typed);
+    assert!(edit.snapshot().dirty);
+    assert_eq!(edit.snapshot().document, document(20));
+
+    // Following the message leads back to a working save.
+    edit.revert(edit.snapshot().revision).unwrap();
+    fixture.write(&text(30));
+    edit.poll();
+    edit.preview(edit.snapshot().revision, patch(20)).unwrap();
+    edit.save(edit.snapshot().revision).unwrap();
+    assert_eq!(
+        schema().parse(&fs::read(fixture.path()).unwrap()).unwrap(),
+        document(20)
+    );
+}
+
+#[test]
+fn a_preview_too_large_to_load_again_is_refused_before_it_is_saved() {
+    let fixture = Fixture::new();
+    let file = LiveFile::new(fixture.path(), text_schema(200_000), titled("")).unwrap();
+    let mut edit = EditSession::new(file);
+    let title = |length: usize| [("title".to_owned(), json!("x".repeat(length)))].into();
+    // The saved form is pretty JSON plus a newline.
+    let overhead = serde_json::to_vec_pretty(&titled("")).unwrap().len() + 1;
+    let largest = MAX_BYTES as usize - overhead;
+
+    let error = edit
+        .preview(edit.snapshot().revision, title(largest + 1))
+        .unwrap_err();
+    assert!(error.contains("128 KiB"), "{error}");
+    assert!(!edit.snapshot().dirty && !edit.snapshot().can_undo);
+
+    edit.preview(edit.snapshot().revision, title(largest))
+        .unwrap();
+    edit.save(edit.snapshot().revision).unwrap();
+    assert_eq!(fs::metadata(fixture.path()).unwrap().len(), MAX_BYTES);
+    assert_eq!(edit.snapshot().error, None);
+    assert_eq!(edit.snapshot().document, titled(&"x".repeat(largest)));
 }
 
 #[test]

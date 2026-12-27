@@ -1,5 +1,6 @@
 use crate::{
     Document, LiveFile, Schema, Snapshot,
+    file::serialise,
     persistence::{replace_checked, version},
 };
 use serde_json::Value;
@@ -36,6 +37,11 @@ impl EditSession {
 
     pub fn schema(&self) -> &Schema {
         &self.file.schema
+    }
+
+    /// Moves whenever the session state changes, including through a file poll.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -108,6 +114,8 @@ impl EditSession {
         if candidate == self.snapshot().document {
             return Ok(());
         }
+        // Refuse now rather than at save, when more edits may depend on this one.
+        serialise(&candidate)?;
         if self.history.len() == 100 {
             self.history.remove(0);
         }
@@ -154,9 +162,16 @@ impl EditSession {
             return Err("File changed externally; preview was not saved".into());
         }
         let document = self.preview.as_ref().ok_or("No preview changes to save")?;
-        let mut bytes = serde_json::to_vec_pretty(document).map_err(|e| e.to_string())?;
-        bytes.push(b'\n');
         let base = self.preview_base.as_ref().ok_or("Missing preview base")?;
+        // An invalid file is often a half-typed hand edit. The preview never included it.
+        if let Some(on_disk) = base
+            && let Err(error) = self.file.schema.parse(on_disk)
+        {
+            return Err(format!(
+                "The settings file on disk is invalid and saving would overwrite it; preview was not saved. Revert the preview and fix the file first: {error}"
+            ));
+        }
+        let bytes = serialise(document)?;
         replace_checked(&self.file.path, base, &bytes)?;
         self.preview = None;
         self.preview_base = None;

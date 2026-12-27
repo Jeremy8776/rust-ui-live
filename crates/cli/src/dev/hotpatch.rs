@@ -3,12 +3,14 @@
 //! The app must connect to dx, own a Rust UI Live session and capture frames; without a
 //! frame from the app, a session never becomes ready and the runner rebuilds instead.
 use super::{
+    dx_log::{self, Failed},
     events::shown,
     lock,
     options::Options,
     owned::{self, Identity},
     policy::{self, Sources, Verdict},
     snapshot::{Snapshot, Workspace},
+    stopping,
 };
 use crate::frame;
 use rust_ui_live_core::{FrameInfo, Operation, SessionInfo, call};
@@ -17,7 +19,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
     thread,
     time::{Duration, Instant},
 };
@@ -57,6 +59,26 @@ impl Patience {
             }
         }
         self.since.elapsed() >= self.limit
+    }
+}
+
+/// Why a session start or an edit did not end in an app that shows the new code. These need
+/// different answers, so they are not one message.
+#[derive(Debug)]
+pub enum Failure {
+    /// The user stopped the runner. Nothing failed.
+    Stopped,
+    /// dx could not build the code. Usually a type error, but it can be dx itself.
+    Compile,
+    /// The app ended: closed by the user, or crashed.
+    AppExited,
+    /// Anything else: a timeout, the supervisor, or loading the patch.
+    Backend(String),
+}
+
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        Self::Backend(reason)
     }
 }
 
@@ -168,14 +190,19 @@ impl HotSession {
         })
     }
 
-    pub fn ready(&mut self, options: &Options, stop: &AtomicBool) -> Result<(), String> {
+    pub fn ready(&mut self, options: &Options, stop: &AtomicBool) -> Result<(), Failure> {
         let mut patience = Patience::new(START_LIMIT);
-        while !patience.ended(|| owned::compiling(&self.child))
-            && !stop.load(Ordering::Relaxed)
-            && !options.run_dir.join("stop").exists()
-        {
+        loop {
+            if stopping(options, stop) {
+                return Err(Failure::Stopped);
+            }
+            if patience.ended(|| owned::compiling(&self.child)) {
+                return Err(Failure::Backend("Hot-patch startup did not produce a verified app frame. The app must open the session it is given and capture a frame".into()));
+            }
             if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                return Err("Hot-patch supervisor exited during startup".into());
+                return Err(Failure::Backend(
+                    "Hot-patch supervisor exited during startup".into(),
+                ));
             }
             if let Ok(bytes) = fs::read(options.run_dir.join("session.json"))
                 && let Ok(info) = serde_json::from_slice::<SessionInfo>(&bytes)
@@ -197,41 +224,48 @@ impl HotSession {
             {
                 return Ok(());
             }
-            if self.failed_since(0) {
-                return Err("Hot-patch startup build failed; see hotpatch.log".into());
-            }
+            self.check_log(0)?;
             thread::sleep(Duration::from_millis(100));
         }
-        Err("Hot-patch startup did not produce a verified app frame. The app must open the session it is given and capture a frame".into())
     }
 
     pub fn classify(options: &Options, before: &Sources, after: &Sources) -> Verdict {
         policy::classify(before, after, &options.patch_roots)
     }
 
-    /// Compiles and loads an eligible edit. Returns what it did to the captured pixels. Any
-    /// error is a failure of the patch backend, not of the edit's eligibility.
+    /// Compiles and loads an eligible edit. Returns what it did to the captured pixels.
     pub fn apply(
         &mut self,
         options: &Options,
         changed: Vec<PathBuf>,
         after: &Sources,
         stop: &AtomicBool,
-    ) -> Result<String, String> {
+    ) -> Result<String, Failure> {
         let session = options.run_dir.join("session.json");
-        let previous = baseline(&session)?;
+        let previous = baseline(&session).map_err(|error| {
+            if self.app_alive() {
+                Failure::Backend(error)
+            } else {
+                Failure::AppExited
+            }
+        })?;
         let offset = fs::metadata(&self.log).map_err(|e| e.to_string())?.len() as usize;
         self.asked = Some(offset);
         for path in changed {
             self.snapshot.update(&path, &after[&path])?;
         }
         let mut patience = Patience::new(options.patch_timeout);
-        while !patience.ended(|| owned::compiling(&self.child))
-            && !stop.load(Ordering::Relaxed)
-            && !options.run_dir.join("stop").exists()
-        {
-            if self.app.is_none_or(|a| !a.alive()) {
-                return Err("Preview exited during hot-patching".into());
+        loop {
+            if stopping(options, stop) {
+                return Err(Failure::Stopped);
+            }
+            if patience.ended(|| owned::compiling(&self.child)) {
+                return Err(Failure::Backend(
+                    "Patch was not acknowledged by the app before the timeout".into(),
+                ));
+            }
+            if !self.app_alive() {
+                return Err(Failure::AppExited);
             }
             if let Ok(response) = call(&session, Operation::Inspect, None, BTreeMap::new())
                 && let Some(frame) = response.frame
@@ -241,15 +275,12 @@ impl HotSession {
             {
                 return Ok(pixels(frame, previous));
             }
-            if self.failed_since(offset) {
-                return Err("Patch compilation failed; see hotpatch.log".into());
-            }
+            self.check_log(offset)?;
             if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                return Err("Patch supervisor exited".into());
+                return Err(Failure::Backend("Patch supervisor exited".into()));
             }
             thread::sleep(Duration::from_millis(100));
         }
-        Err("Patch was not acknowledged by the app before the timeout".into())
     }
 
     fn log_since(&self, offset: usize) -> String {
@@ -257,8 +288,14 @@ impl HotSession {
         String::from_utf8_lossy(bytes.get(offset..).unwrap_or_default()).into_owned()
     }
 
-    fn failed_since(&self, offset: usize) -> bool {
-        dx_failed(&self.log_since(offset))
+    fn check_log(&self, offset: usize) -> Result<(), Failure> {
+        match dx_log::failure(&self.log_since(offset)) {
+            None => Ok(()),
+            Some(Failed::Build) => Err(Failure::Compile),
+            Some(Failed::Other) => Err(Failure::Backend(
+                "dx could not load or open its build; see hotpatch.log".into(),
+            )),
+        }
     }
 
     pub fn app_alive(&self) -> bool {
@@ -278,7 +315,9 @@ impl HotSession {
             if owned::stop_builds(&self.child, self.app) > 0 {
                 quiet = Instant::now();
             }
-            let ended = self.asked.is_none_or(|at| dx_ended(&self.log_since(at)));
+            let ended = self
+                .asked
+                .is_none_or(|at| dx_log::ended(&self.log_since(at)));
             if quiet.elapsed() >= if ended { QUIET } else { QUIET_UNLOGGED } {
                 return Ok(true);
             }
@@ -332,57 +371,6 @@ fn pixels(after: FrameInfo, before: FrameInfo) -> String {
     }
 }
 
-/// Whether dx itself reported a failure. The log also holds the app's own output, one line
-/// per message with the same `12.34s ERROR ` prefix, and compiler output quoted by dx. So only
-/// dx's own messages count, and only directly after that prefix.
-fn dx_failed(log: &str) -> bool {
-    log.lines().any(|line| {
-        message(&plain(line), " ERROR ").is_some_and(|text| {
-            [
-                "Build failed: ",
-                "Failed to hot-patch app: ",
-                "Failed to open app: ",
-            ]
-            .iter()
-            .any(|own| text.starts_with(own))
-        })
-    })
-}
-
-/// Whether the last build that dx reported on has ended, well or badly. After some patch
-/// failures dx starts a full rebuild by itself, which is a new build.
-fn dx_ended(log: &str) -> bool {
-    let mut ended = false;
-    for line in log.lines() {
-        let line = plain(line);
-        if let Some(text) = message(&line, " ERROR ") {
-            ended |=
-                text.starts_with("Build failed: ") || text.starts_with("Failed to hot-patch app: ");
-        } else if let Some(text) = message(&line, "  INFO ") {
-            ended |= text.starts_with("Hot-patching: ") && text.contains(" took ");
-            ended &= !text.starts_with("Starting full rebuild: ");
-        }
-    }
-    ended
-}
-
-/// The text after dx's `12.34s LEVEL ` prefix, from a line without colours.
-fn message<'a>(line: &'a str, level: &str) -> Option<&'a str> {
-    let (time, text) = line.trim_start().split_once(level)?;
-    time.strip_suffix('s')?.parse::<f64>().ok()?;
-    Some(text)
-}
-
-/// Removes terminal colour sequences (`ESC [ ... m`).
-fn plain(line: &str) -> String {
-    let mut parts = line.split("\u{1b}[");
-    let mut text = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        text.push_str(part.split_once('m').map_or(part, |(_, rest)| rest));
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,41 +392,5 @@ mod tests {
         let mut patience = waited(20 * second, 2 * second);
         assert!(!patience.ended(|| true));
         assert!(patience.since.elapsed() < second);
-    }
-
-    // The formats are from dx 0.7.11 logs.
-    #[test]
-    fn only_dx_reporting_its_own_failure_counts_as_a_failed_patch() {
-        assert!(dx_failed(
-            "  9.37s ERROR \u{1b}[31mBuild failed\u{1b}[0m: Failed to replay workspace crate 'ui'"
-        ));
-        assert!(dx_failed("  9.37s ERROR Failed to hot-patch app: no cache"));
-        for app_output in [
-            " 11.75s ERROR error: app stderr",
-            " 11.75s  INFO error: app stdout",
-            " 11.75s ERROR upload: Build failed: 500 from server",
-            " 11.75s  INFO could not compile the shader, using the fallback",
-            "Build failed: printed without dx's prefix",
-            " 11.75s  INFO Hot-patching: \u{1b}[32mui\\src\\live.rs\u{1b}[0m took 1799ms",
-        ] {
-            assert!(!dx_failed(app_output), "{app_output}");
-        }
-    }
-
-    #[test]
-    fn a_dx_build_has_ended_only_when_dx_says_so_and_started_no_other() {
-        let patched =
-            " 11.75s  INFO Hot-patching: \u{1b}[32mui\\src\\live.rs\u{1b}[0m took 1799ms\n";
-        let failed = "  9.37s ERROR \u{1b}[31mBuild failed\u{1b}[0m: Failed to replay 'ui'\n";
-        let rejected = "  9.37s ERROR Failed to hot-patch app: no cache\n";
-        let rebuild = "  9.37s  INFO Starting full rebuild: no cache\n";
-        let app = " 11.75s  INFO app stdout\n 11.75s ERROR app stderr\n";
-        assert!(!dx_ended(""));
-        assert!(!dx_ended(app));
-        for ended in [patched, failed, rejected] {
-            assert!(dx_ended(&format!("{app}{ended}{app}")), "{ended}");
-        }
-        assert!(!dx_ended(&format!("{rejected}{rebuild}{app}")));
-        assert!(dx_ended(&format!("{rejected}{rebuild}{app}{failed}")));
     }
 }

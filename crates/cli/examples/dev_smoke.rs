@@ -25,7 +25,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = LiveFile::new(dir.join("live.json"), schema, baseline).map_err(std::io::Error::other)?;
     if LABEL == "bad-start" { return Err("fixture startup failure".into()); }
     let runtime = Runtime::start(EditSession::new(file), true, Some(dir.join("session.json")), || {}).map_err(std::io::Error::other)?;
-    while !runtime.close_requested() {
+    // The `quit` file stands in for the user closing the window.
+    while !runtime.close_requested() && !dir.join("quit").exists() {
         let snapshot = runtime.snapshot();
         runtime.record_observation(json!({"label":LABEL, "pid":std::process::id(), "ui_revision":snapshot.revision, "state":state}));
         std::thread::sleep(Duration::from_millis(10));
@@ -78,6 +79,32 @@ fn exit(child: &mut Child) {
         assert!(Instant::now() < deadline, "runner did not stop");
         thread::sleep(Duration::from_millis(30));
     }
+}
+
+fn start_runner(
+    cli: &Path,
+    root: &Path,
+    run: &Path,
+    target: &Path,
+    log: &Path,
+) -> std::io::Result<Child> {
+    let log = fs::OpenOptions::new().create(true).append(true).open(log)?;
+    Command::new(cli)
+        .args(["dev", "--experimental-hotpatch", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .args([
+            "--package",
+            "live-runner-fixture",
+            "--features",
+            "pilot",
+            "--run-dir",
+        ])
+        .arg(run)
+        .args(["--", "{run}", "{session}"])
+        .env("CARGO_TARGET_DIR", target)
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log))
+        .spawn()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -138,23 +165,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     fs::write(&source, "invalid initial Rust source")?;
     let log_path = root.join("runner.log");
-    let log = fs::File::create(&log_path)?;
-    let mut runner = Command::new(cli)
-        .args(["dev", "--experimental-hotpatch", "--manifest-path"])
-        .arg(root.join("Cargo.toml"))
-        .args([
-            "--package",
-            "live-runner-fixture",
-            "--features",
-            "pilot",
-            "--run-dir",
-        ])
-        .arg(&run)
-        .args(["--", "{run}", "{session}"])
-        .env("CARGO_TARGET_DIR", target)
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
-        .spawn()?;
+    let mut runner = start_runner(&cli, &root, &run, &target, &log_path)?;
     let session = run.join("session.json");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_event(&run, "build", "failed", 1);
@@ -255,6 +266,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::write(run.join("stop"), "stop").unwrap();
         exit(&mut runner);
         assert!(!session.exists() && !run.join("runner.lock").exists());
+        assert_eq!(event_count(&run, "app", "closed"), 0);
+
+        let restarts = event_count(&run, "restart", "applied");
+        // The user closes the window: the run ends instead of opening it again.
+        runner = start_runner(&cli, &root, &run, &target, &log_path).unwrap();
+        wait(&session, |r| {
+            r.observation
+                .as_ref()
+                .is_some_and(|o| o["label"] == "fourth" && o["pid"] != third_pid)
+        });
+        // The app answers slightly before the runner has recorded the start.
+        wait_event(&run, "restart", "applied", restarts + 1);
+        let builds = event_count(&run, "build", "trying");
+        fs::write(run.join("quit"), "quit").unwrap();
+        exit(&mut runner);
+        assert_eq!(event_count(&run, "app", "closed"), 1);
+        assert_eq!(event_count(&run, "build", "trying"), builds);
+        assert!(!session.exists() && !run.join("runner.lock").exists());
     }));
     if result.is_err() {
         // Ask only this owned session to revert and close during failed-test cleanup.
@@ -281,7 +310,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Err(format!("Runner smoke failed; see {}", log_path.display()).into());
     }
-    let result = json!({"checks":["unsupported patch adapter falls back", "compiler errors are printed in the terminal", "initial build failure waits for corrected save", "failed startup restores verified executable without a retry loop", "corrected save recovers after failed startup", "build and launch", "dirty preview defers replacement", "revert permits restart", "state restored by host", "invalid source retains responsive old process", "valid source recovers", "manual data saves retain PID", "normal stop closes own app and removes manifest/lock"], "platform": std::env::consts::OS, "host":"CPU-only stand-in", "runner":"Rust CLI, direct Cargo/process calls"});
+    let result = json!({"checks":["unsupported patch adapter falls back", "compiler errors are printed in the terminal", "initial build failure waits for corrected save", "failed startup restores verified executable without a retry loop", "corrected save recovers after failed startup", "build and launch", "dirty preview defers replacement", "revert permits restart", "state restored by host", "invalid source retains responsive old process", "valid source recovers", "manual data saves retain PID", "normal stop closes own app and removes manifest/lock", "an app closed by the user ends the run without a rebuild"], "platform": std::env::consts::OS, "host":"CPU-only stand-in", "runner":"Rust CLI, direct Cargo/process calls"});
     fs::write(
         root.join("result.json"),
         serde_json::to_vec_pretty(&result)?,

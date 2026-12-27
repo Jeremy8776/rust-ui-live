@@ -21,7 +21,7 @@ Keep the window open and edit `examples/egui-preview/src/main.rs` or `examples/e
 
 Use `--sample iced` for the Iced example. Run the built CLI directly so a wrapping `cargo run` does not compete with the runner's own builds. Each build targets one package with eight jobs.
 
-The runner prints its session directory. You can reuse that directory after the run ends. Use another `--run-dir PATH` for a second session at the same time. Stop with Ctrl+C or a `stop` file in that directory. An unsaved presentation preview is left open for you to save or revert. With code hot-patching, the runner also stays until you do; press Ctrl+C again, or create the `stop` file again, to stop it at once.
+The runner prints its session directory. You can reuse that directory after the run ends. Use another `--run-dir PATH` for a second session at the same time. Stop with Ctrl+C, a `stop` file in that directory, or by closing the app's window. An unsaved presentation preview is left open for you to save or revert. With code hot-patching, the runner also stays until you do; press Ctrl+C again, or create the `stop` file again, to stop it at once.
 
 ## Try code hot-patching
 
@@ -55,12 +55,16 @@ Edit a function body in `examples/egui-library/ui/src/live.rs` and save. The sam
 | Registered presentation values | Validate and reload in the running app without compiling Rust. |
 | Eligible code edit with experimental patching enabled | Compile a patch and wait for the app's captured-frame acknowledgement. |
 | Half-finished save (invalid Rust) with patching enabled | Keep the app and patch session, and wait for the next save. |
-| Valid edit that cannot be patched, such as a type or signature change | Build normally, restart, then resume patching. |
-| Failed patch or patch timeout | Disable patching for this run and build the affected package normally. |
+| Valid edit that cannot be patched, such as a type, signature or `const fn` body change | Build normally, restart, then resume patching. |
+| Edit that the patch compiler rejects, such as a type error | Pause patching and build normally. If Cargo also fails, keep the app; patching resumes after the next successful build and restart. If Cargo succeeds, the patch tool was at fault: restart and disable patching for this run. |
+| Patch timeout, or the patch tool or app exits | Disable patching for this run and build the affected package normally. |
 | Unsupported host or missing patch tool | Build the affected package normally. |
 | Successful build | Restart after protecting unsaved previews; the host restores its supported state. |
 | Failed build | Print the compiler errors, keep the previous preview and wait for a corrected save. |
 | Failed sample restoration or app startup | Try bounded recovery, including a sample cold start with a state backup or the last verified executable. |
+| App window closed normally | End the run. A crash is recovered instead. |
+
+A normal close means that the app exits with success and has removed its session manifest. With code hot-patching, dx launches the app, so the runner reads the exit result from its log. Without that result, the exit counts as a crash.
 
 Use `--restart-only` to select rebuilding explicitly, `--dx PATH` for a different patch-tool location, or `--patch-timeout-ms N` to change the acknowledgement deadline. Decisions are printed and recorded in `RUN_DIR/updates.jsonl`; compiler and app logs are stored beside it. Recovery does not repeatedly restart a broken app.
 

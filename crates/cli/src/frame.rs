@@ -64,10 +64,18 @@ pub fn wait(session: &Path, after: Option<u64>, timeout: Duration) -> Result<Fra
             return Ok(frame);
         }
         if Instant::now() >= deadline {
-            return Err("No new frame before the timeout; does this host capture frames?".into());
+            return Err(timed_out(response.frame_error));
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// A host that tried to capture and failed says why; otherwise it may not capture at all.
+fn timed_out(reason: Option<String>) -> String {
+    reason.map_or_else(
+        || "No new frame before the timeout; does this host capture frames?".into(),
+        |reason| format!("No new frame before the timeout: {reason}"),
+    )
 }
 
 type Report = (Option<FrameDiff>, Option<PathBuf>);
@@ -111,6 +119,15 @@ pub fn compare(info: &FrameInfo) -> Result<Report, String> {
 mod tests {
     use super::*;
     use rust_ui_live_core::Frame;
+
+    #[test]
+    fn a_timeout_gives_the_hosts_reason_when_it_has_one() {
+        assert!(timed_out(None).ends_with("does this host capture frames?"));
+        assert_eq!(
+            timed_out(Some("disk full".into())),
+            "No new frame before the timeout: disk full"
+        );
+    }
 
     #[test]
     fn an_update_is_described_by_its_pixels_and_no_change_is_said_plainly() {

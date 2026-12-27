@@ -34,10 +34,57 @@ pub struct Schema {
     pub properties: Vec<Property>,
 }
 
+/// Errors are shown in the app and sent in every response, so file content quoted in them is cut
+/// to `limit` characters.
+pub(crate) fn excerpt(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}... (shortened)", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+/// serde_json quotes unknown fields and wrong values in full, before the position.
+fn json_error(error: &serde_json::Error) -> String {
+    let full = error.to_string();
+    let short = excerpt(&full, 200);
+    if short == full {
+        return format!("Invalid JSON: {full}");
+    }
+    format!(
+        "Invalid JSON at line {} column {}: {short}",
+        error.line(),
+        error.column()
+    )
+}
+
 impl Schema {
+    /// Refuses mistakes in the schema itself, which would otherwise look like bad values.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        for (index, property) in self.properties.iter().enumerate() {
+            let id = &property.id;
+            if self.properties[..index].iter().any(|other| &other.id == id) {
+                return Err(format!("Invalid schema: duplicate property '{id}'"));
+            }
+            match &property.kind {
+                PropertyKind::Number { min, max, .. }
+                    if !min.is_finite() || !max.is_finite() || min > max =>
+                {
+                    return Err(format!(
+                        "Invalid schema: '{id}' needs a finite range with min no greater than max, not {min} to {max}"
+                    ));
+                }
+                PropertyKind::Choice { options } if options.is_empty() => {
+                    return Err(format!("Invalid schema: '{id}' has no options to choose"));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     pub fn parse(&self, bytes: &[u8]) -> Result<Document, String> {
         let document: Document =
-            serde_json::from_slice(bytes).map_err(|error| format!("Invalid JSON: {error}"))?;
+            serde_json::from_slice(bytes).map_err(|error| json_error(&error))?;
         self.validate(&document)?;
         Ok(document)
     }
@@ -51,7 +98,10 @@ impl Schema {
         }
         for id in document.values.keys() {
             if !self.properties.iter().any(|property| &property.id == id) {
-                return Err(format!("Unknown property '{id}'; no changes applied"));
+                return Err(format!(
+                    "Unknown property '{}'; no changes applied",
+                    excerpt(id, 80)
+                ));
             }
         }
         for property in &self.properties {
@@ -80,7 +130,7 @@ impl Schema {
                 return Err(format!(
                     "Invalid value for '{}': {}; expected {}",
                     property.id,
-                    value,
+                    excerpt(&value.to_string(), 80),
                     match &property.kind {
                         PropertyKind::Number { min, max, unit } => {
                             format!("a number from {min} to {max} {unit}")

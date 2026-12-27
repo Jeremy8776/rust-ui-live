@@ -20,9 +20,11 @@ pub struct Options {
 
 impl Options {
     pub fn parse(args: Vec<String>) -> Result<Option<Self>, String> {
-        if args.iter().any(|a| a == "--help" || a == "-h") {
+        // Everything after `--` belongs to the app, including its own --help.
+        let mut own = args.iter().take_while(|a| *a != "--");
+        if own.any(|a| a == "--help" || a == "-h") {
             println!(
-                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|egui-library|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--features FEATURES] [--watch PATH] [--run-dir PATH] [--experimental-hotpatch --patch-root PATH [--patch-features FEATURES]] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement, without compile time (default 15000). Hot-patching is opt-in and needs Windows. The egui samples are configured already. For your own app, repeat --patch-root for each source directory whose function bodies may be patched, and use --patch-features for the Cargo features that connect the app to dx. Types/signatures and edits outside those directories rebuild and restart, then patching resumes. Invalid Rust waits for the next save. A failed patch falls back to native rebuilds for the rest of the run. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local, .worktrees, .claude and node_modules.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop; in a hot-patch session the runner waits for them, and a second Ctrl+C or a new stop file stops it at once. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
+                "Ordered live updates: runtime data -> eligible code patch -> rebuild/restart -> recovery\n\nrust-ui-live dev --sample egui|egui-library|iced [--experimental-hotpatch] [--restart-only]\nrust-ui-live dev --manifest-path PATH --package NAME [--bin NAME] [--features FEATURES] [--watch PATH] [--run-dir PATH] [--experimental-hotpatch --patch-root PATH [--patch-features FEATURES]] -- APP_ARGS\n\nOptional --dx PATH selects dx; --patch-timeout-ms N bounds patch acknowledgement, without compile time (default 15000). Hot-patching is opt-in and needs Windows. The egui samples are configured already. For your own app, repeat --patch-root for each source directory whose function bodies may be patched, and use --patch-features for the Cargo features that connect the app to dx. Both need --experimental-hotpatch; add --restart-only to switch patching off and keep the rest of the command. Types/signatures and edits outside those directories rebuild and restart, then patching resumes. Invalid Rust waits for the next save. After a type error, patching resumes once a corrected save has built. Any other failed patch falls back to native rebuilds for the rest of the run. Closing the app window stops the runner. Decisions are recorded in RUN_DIR/updates.jsonl.\n\nRepeat --watch for external source roots or a particular non-Rust asset. Defaults to the manifest directory. Directory watches include Rust, TOML, TSV and shader files, skipping target, .git, .local, .worktrees, .claude and node_modules.\nCustom APP_ARGS must contain {{session}}; {{state}} and {{run}} are optional placeholders for absolute paths. The app must create a Rust UI Live session and honour Close. Restore behaviour belongs to the app.\n\nCtrl+C or create RUN_DIR/stop to stop. Dirty previews block replacement and are left running on stop; in a hot-patch session the runner waits for them, and a second Ctrl+C or a new stop file stops it at once. Builds use --locked and -j 8, one at a time. Rust and Cargo required; no Python or PowerShell."
             );
             return Ok(None);
         }
@@ -119,6 +121,14 @@ impl Options {
             ]
             .map(str::to_owned)
             .to_vec();
+        } else if !hotpatch
+            && !restart_only
+            && (!patch_roots.is_empty() || patch_features.is_some())
+        {
+            return Err(
+                "--patch-root and --patch-features have no effect without hot-patching; add --experimental-hotpatch"
+                    .into(),
+            );
         }
         let package = package.ok_or("Use --sample egui|egui-library|iced or --package NAME")?;
         let binary = binary.unwrap_or_else(|| package.clone());
@@ -261,18 +271,53 @@ mod tests {
         };
         let plain = app(&["--experimental-hotpatch"]).unwrap();
         assert!(plain.patch_roots.is_empty() && plain.patch_features.is_none());
-        let options = app(&["--patch-root", "src", "--patch-features", "live"]).unwrap();
+        let options = app(&[
+            "--experimental-hotpatch",
+            "--patch-root",
+            "src",
+            "--patch-features",
+            "live",
+        ])
+        .unwrap();
+        assert!(options.hotpatch);
         let source = PathBuf::from("src").canonicalize().unwrap();
         assert_eq!(options.patch_roots, std::slice::from_ref(&source));
         assert!(options.watch.contains(&source) && options.watch.len() == 2);
         assert_eq!(options.patch_features.as_deref(), Some("live"));
-        assert!(app(&["--patch-root", "missing"]).is_err());
+        let missing = app(&["--experimental-hotpatch", "--patch-root", "missing"]);
+        assert!(missing.err().unwrap().starts_with("Patch root missing"));
 
         let sample = parse(&["--sample", "egui-library"]).unwrap();
         assert_eq!(sample.patch_roots.len(), 2);
         assert_eq!(sample.patch_features.as_deref(), Some("hotpatch"));
         assert!(parse(&["--sample", "iced"]).unwrap().patch_roots.is_empty());
         assert!(parse(&["--sample", "egui", "--patch-root", "src"]).is_err());
+    }
+
+    #[test]
+    fn patch_settings_without_hot_patching_are_refused_unless_it_is_switched_off() {
+        let app = |extra: &[&str]| {
+            let args = [&["--package", "my-app"][..], extra, &["--", "{session}"]].concat();
+            parse(&args)
+        };
+        for setting in [["--patch-root", "src"], ["--patch-features", "live"]] {
+            let error = app(&setting).err().unwrap();
+            assert!(error.contains("add --experimental-hotpatch"), "{error}");
+            let restart_only = app(&[&setting[..], &["--restart-only"]].concat()).unwrap();
+            assert!(!restart_only.hotpatch);
+        }
+        assert!(app(&[]).is_ok());
+        assert!(!parse(&["--sample", "egui"]).unwrap().hotpatch);
+    }
+
+    #[test]
+    fn only_flags_before_the_separator_are_the_runners() {
+        for help in ["--help", "-h"] {
+            let own = vec!["--package".into(), "my-app".into(), help.into()];
+            assert!(Options::parse(own).unwrap().is_none());
+            let options = parse(&["--package", "my-app", "--", "{session}", help]).unwrap();
+            assert_eq!(options.args, ["{session}", help]);
+        }
     }
 
     #[test]

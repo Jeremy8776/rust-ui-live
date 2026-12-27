@@ -6,6 +6,7 @@
 use super::owned;
 use rust_ui_live_core::SessionInfo;
 use std::{
+    env::consts::EXE_SUFFIX,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     path::Path,
@@ -58,14 +59,21 @@ fn claim(path: &Path, lock: &[u8]) -> Result<(), String> {
 }
 
 /// With the lock held, removes what an earlier runner left behind: its stop request, the
-/// manifest of an app that has exited and its hot-patch files. A live app is never taken over.
+/// manifest of an app that has exited, its copied executables and its hot-patch files. A live
+/// app is never taken over.
 fn clear_leftovers(run_dir: &Path) -> Result<(), String> {
     let session = run_dir.join("session.json");
     if session.exists() {
         let info: SessionInfo =
             serde_json::from_slice(&fs::read(&session).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("Unreadable session manifest in the run directory: {e}"))?;
-        if owned::Identity::get(info.pid).is_some() {
+        // Read after the contents: a manifest replaced in between then looks newer, not older.
+        let written = fs::metadata(&session).and_then(|m| m.modified()).ok();
+        // A process that started after the manifest was written has only inherited the PID of
+        // an app that crashed. If either time is unknown, assume that it is the app.
+        let owner = owned::Identity::get(info.pid)
+            .filter(|process| written.is_none_or(|time| !process.started_after(time)));
+        if owner.is_some() {
             return Err(format!(
                 "Run directory has a session whose process {} may still be running; close that app or use another --run-dir",
                 info.pid
@@ -74,11 +82,38 @@ fn clear_leftovers(run_dir: &Path) -> Result<(), String> {
         fs::remove_file(&session).map_err(|e| e.to_string())?;
     }
     remove_if_present(&run_dir.join("stop"))?;
+    clear_executables(run_dir);
     // Only hot-patching needs these gone, and it checks again. Do not block a plain run.
     if let Err(error) = clear_patch_files(run_dir) {
         println!("Could not clear an earlier hot-patch session: {error}");
     }
     Ok(())
+}
+
+/// Removes the executables that earlier runs copied here, tens of megabytes each. Only regular
+/// files directly in the run directory; `file_type` does not follow links. One that cannot be
+/// removed, such as an app left running for inspection, waits for a later run.
+fn clear_executables(run_dir: &Path) {
+    let Ok(entries) = fs::read_dir(run_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry.file_name().to_str().is_some_and(is_copied_executable)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The names that `Preview::replace` and `Preview::attach` give their copies, and no others.
+fn is_copied_executable(name: &str) -> bool {
+    name.strip_suffix(EXE_SUFFIX).is_some_and(|stem| {
+        stem == "verified-bootstrap"
+            || stem
+                .strip_prefix("preview-")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 /// Removes an earlier patch session's compiler snapshot and boundary report. Call it only
@@ -140,6 +175,86 @@ mod tests {
         assert!(!lock.exists() && session.exists());
         fs::remove_file(&session).unwrap();
         fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_written_before_the_process_with_its_pid_started_is_stale() {
+        let dir = std::env::temp_dir().join(format!("rust-ui-live-pid-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let session = dir.join("session.json");
+        // This process is alive, but it did not run when the manifest was written.
+        fs::write(&session, manifest(std::process::id())).unwrap();
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let file = OpenOptions::new().write(true).open(&session).unwrap();
+        file.set_modified(hour_ago).unwrap();
+        drop(file);
+        acquire(&dir).unwrap();
+        assert!(!session.exists());
+        fs::remove_file(dir.join("runner.lock")).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn copied_executables_of_earlier_runs_are_removed_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("rust-ui-live-exes-{}", std::process::id()));
+        let (run, outside) = (root.join("run"), root.join("outside"));
+        fs::create_dir_all(run.join("session.frames")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let exe = |stem: &str| format!("{stem}{EXE_SUFFIX}");
+        let copies = [
+            exe("preview-1764720000000000000"),
+            exe("verified-bootstrap"),
+        ];
+        let kept = [
+            exe("preview-"),
+            exe("preview-12a"),
+            exe("preview--12"),
+            exe("my-preview-12"),
+            exe("verified-bootstrap-2"),
+            exe("session.frames/preview-12"),
+            "preview-12.log".to_owned(),
+            "state-before-cold-12.json".to_owned(),
+            "state.json".to_owned(),
+        ];
+        for name in copies.iter().chain(&kept) {
+            fs::write(run.join(name), "x").unwrap();
+        }
+        // The right name, but a directory and a link.
+        let (folder, link) = (run.join(exe("preview-34")), run.join(exe("preview-56")));
+        fs::create_dir(&folder).unwrap();
+        fs::write(outside.join("keep.rs"), "keep").unwrap();
+        link_dir(&outside, &link);
+
+        // A live session refuses the claim before anything is removed.
+        fs::write(run.join("session.json"), manifest(std::process::id())).unwrap();
+        assert!(acquire(&run).is_err());
+        assert!(copies.iter().all(|name| run.join(name).exists()));
+        fs::remove_file(run.join("session.json")).unwrap();
+
+        // An executable in use cannot be removed on Windows. The run goes on without it.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let used = run.join(&copies[0]);
+            let open = OpenOptions::new().read(true).share_mode(0).open(&used);
+            acquire(&run).unwrap();
+            assert!(used.exists());
+            drop(open.unwrap());
+            fs::remove_file(run.join("runner.lock")).unwrap();
+        }
+
+        acquire(&run).unwrap();
+        assert!(copies.iter().all(|name| !run.join(name).exists()));
+        assert!(kept.iter().all(|name| run.join(name).exists()));
+        assert!(folder.is_dir() && fs::symlink_metadata(&link).is_ok());
+        assert!(outside.join("keep.rs").exists());
+
+        // The link goes first, so that nothing is ever deleted through it.
+        #[cfg(windows)]
+        fs::remove_dir(&link).unwrap();
+        #[cfg(unix)]
+        fs::remove_file(&link).unwrap();
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

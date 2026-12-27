@@ -34,8 +34,8 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.path());
-        let _ = fs::remove_dir(&self.0);
+        // Sessions with a manifest also leave a frame directory here.
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -174,6 +174,86 @@ fn an_invalid_bundled_baseline_is_not_silently_accepted() {
 
 #[path = "editing_tests.rs"]
 mod editing;
+#[path = "runtime_tests.rs"]
+mod runtime;
+
+fn property(id: &str, kind: PropertyKind) -> Property {
+    Property {
+        id: id.into(),
+        description: String::new(),
+        kind,
+    }
+}
+
+/// One `title` text property, for sizes that the ordinary fixture cannot reach.
+fn text_schema(max_length: usize) -> Schema {
+    Schema {
+        schema_version: 1,
+        properties: vec![property("title", PropertyKind::Text { max_length })],
+    }
+}
+
+fn titled(title: &str) -> Document {
+    serde_json::from_value(json!({"schema_version": 1, "values": {"title": title}})).unwrap()
+}
+
+#[test]
+fn a_schema_mistake_is_refused_and_names_its_property() {
+    let number = |min, max| PropertyKind::Number {
+        min,
+        max,
+        unit: String::new(),
+    };
+    let fixture = Fixture::new();
+    for (value, properties) in [
+        (
+            json!(1),
+            vec![
+                property("bad", number(0.0, 2.0)),
+                property("bad", number(0.0, 2.0)),
+            ],
+        ),
+        (json!(1), vec![property("bad", number(0.0, f64::INFINITY))]),
+        (json!(1), vec![property("bad", number(f64::NAN, 2.0))]),
+        (json!(1), vec![property("bad", number(2.0, 0.0))]),
+        (
+            json!("a"),
+            vec![property("bad", PropertyKind::Choice { options: vec![] })],
+        ),
+    ] {
+        let schema = Schema {
+            schema_version: 1,
+            properties,
+        };
+        let baseline =
+            serde_json::from_value(json!({"schema_version": 1, "values": {"bad": value}})).unwrap();
+        let error = LiveFile::new(fixture.path(), schema, baseline)
+            .err()
+            .expect("the schema is invalid");
+        assert!(
+            error.contains("Invalid schema") && error.contains("'bad'"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn errors_quote_only_a_short_part_of_a_long_value() {
+    let long = "é".repeat(100_000);
+    let schema = text_schema(4);
+    let error = schema.validate(&titled(&long)).unwrap_err();
+    assert!(error.len() < 400, "{} bytes", error.len());
+    assert!(error.contains("'title'") && error.contains("up to 4 characters"));
+
+    let mut unknown = titled("ok");
+    unknown.values.insert(long.clone(), json!(1));
+    assert!(schema.validate(&unknown).unwrap_err().len() < 400);
+
+    let field = format!("{{\"{long}\": 1}}");
+    let error = schema.parse(field.as_bytes()).unwrap_err();
+    assert!(error.len() < 600, "{} bytes", error.len());
+    assert!(error.contains("line 1"), "{error}");
+}
 
 #[test]
 fn typed_text_boolean_and_choice_fields_reject_invalid_values() {
