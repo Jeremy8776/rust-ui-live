@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/art/banner.svg" alt="Rust UI Live. Edit the code. Save. The running app changes. One line of code is edited, Ctrl and S go down, and the button in the name changes." width="100%">
+</p>
+
 # Rust UI Live
 
 **Edit Rust UI code. Save. See the app update.**
